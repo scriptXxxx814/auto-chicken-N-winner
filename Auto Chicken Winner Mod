@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Auto Chicken Winner Mod
 // @namespace    http://tampermonkey.net/
-// @version      6.4
-// @description  Auto Chicken Winner Mod 
+// @version      6.5
+// @description  Auto Chicken Winner Mod - Mega Hack v9 style UI + Match History Stats Mod
 // @match        *://shellshock.io/*
 // @match        *://*.shellshock.io/*
 // @match        *://shellshockers.*/*
@@ -15,6 +15,7 @@
 
     const MAX_COST        = 10000;
     const DAILY_SPEND_LIMIT = 50000;
+
     const MAX_WAKES       = 100;
     const COOLDOWN_MS     = 15000;
     const OPEN_DELAY_MS   = 0;
@@ -328,6 +329,24 @@
         }
         #chw-menu .mh-btn:hover { background:#4a9eff; color:#fff; border-color:#4a9eff; }
         #chw-menu .mh-hint { font-size:9px; color:#888; letter-spacing:0.5px; text-transform:uppercase; }
+        #chw-menu .mh-countdown-wrap {
+            display:flex; align-items:center; justify-content:space-between;
+            padding:8px 10px; background:#111; border-bottom:1px solid #1e1e1e;
+        }
+        #chw-menu .mh-countdown-label { font-size:9px; color:#555; letter-spacing:1px; text-transform:uppercase; }
+        #chw-menu .mh-countdown-val {
+            font-size:14px; font-weight:900; color:#4a9eff;
+            font-variant-numeric:tabular-nums; letter-spacing:2px;
+            text-shadow:0 0 8px rgba(74,158,255,0.6);
+        }
+        #chw-menu .mh-countdown-bar-wrap {
+            height:2px; background:#1e1e1e; margin:0 10px 6px;
+        }
+        #chw-menu .mh-countdown-bar {
+            height:2px; background:linear-gradient(90deg,#4a9eff,#00d4ff);
+            transition:width 1s linear;
+            box-shadow:0 0 6px rgba(74,158,255,0.5);
+        }
     `;
     document.head.appendChild(mhStyle);
 
@@ -406,6 +425,28 @@
         };
         paneStats.appendChild(autoRow);
 
+        // Reset countdown section
+        const sh4 = document.createElement('div');
+        sh4.className = 'mh-section-head';
+        sh4.innerHTML = '— Auto Reset';
+        paneStats.appendChild(sh4);
+
+        const countdownWrap = document.createElement('div');
+        countdownWrap.className = 'mh-countdown-wrap';
+        countdownWrap.innerHTML =
+            '<span class="mh-countdown-label">Next reset in</span>' +
+            '<span class="mh-countdown-val" id="chw-countdown">--:--:--</span>';
+        paneStats.appendChild(countdownWrap);
+
+        const barWrap = document.createElement('div');
+        barWrap.className = 'mh-countdown-bar-wrap';
+        const bar = document.createElement('div');
+        bar.className = 'mh-countdown-bar';
+        bar.id = 'chw-countdown-bar';
+        bar.style.width = '100%';
+        barWrap.appendChild(bar);
+        paneStats.appendChild(barWrap);
+
         // Theme section
         const sh3 = document.createElement('div');
         sh3.className = 'mh-section-head';
@@ -437,7 +478,7 @@
         // Footer
         const foot = document.createElement('div');
         foot.className = 'mh-footer';
-        foot.innerHTML = '<span class="mh-hint">Auto Mod Active</span><span class="mh-hint">Resets next day</span>';
+        foot.innerHTML = '<button class="mh-btn" id="chw-reset">Reset Stats</button><span class="mh-hint">Auto Mod Active</span>';
         paneStats.appendChild(foot);
         menu.appendChild(paneStats);
 
@@ -495,6 +536,10 @@
         });
         document.addEventListener('mouseup', () => { drag = null; });
 
+        foot.querySelector('#chw-reset').onclick = () => {
+            stats.plays=0; stats.won=0; stats.spent=0; stats.wakes=0; stats.skins=[]; stats.usedMs=0; save();
+        };
+
         setTimeout(pinBelowShop, 500);
         window.addEventListener('resize', pinBelowShop);
 
@@ -532,7 +577,7 @@
         statsBody.innerHTML =
             '<div class="mh-row"><span class="mh-row-label">Plays</span><span class="mh-row-val">' + stats.plays + '</span></div>' +
             '<div class="mh-row"><span class="mh-row-label">' + eggIco + ' Eggs Won</span><span class="mh-row-val">' + stats.won + '</span></div>' +
-            '<div class="mh-row"><span class="mh-row-label">' + eggIco + ' Eggs Spent</span><span class="mh-row-val">' + stats.spent + ' <span class="mh-row-sub">/ ' + DAILY_SPEND_LIMIT + ' limit · ' + stats.wakes + ' wakes' + (stats.spent >= DAILY_SPEND_LIMIT ? ' · <span style="color:#ff5f57">LIMIT HIT</span>' : '') + '</span></span></div>' +
+            '<div class="mh-row"><span class="mh-row-label">' + eggIco + ' Eggs Spent</span><span class="mh-row-val">' + stats.spent + ' <span class="mh-row-sub">/ 50K · ' + stats.wakes + ' wakes' + (stats.spent >= DAILY_SPEND_LIMIT ? ' · <span style="color:#ff5f57">LIMIT HIT</span>' : '') + '</span></span></div>' +
             '<div class="mh-row"><span class="mh-row-label">Time Used</span><span class="mh-row-val">' + fmtTime(used) + '</span></div>' +
             (stats.skins.length ? '<div class="mh-row"><span class="mh-row-label">Skins Won</span><span class="mh-row-val">' + stats.skins.length + '</span></div>' : '');
     }
@@ -583,8 +628,12 @@
         const app = window.vueApp;
         if (app) {
             if (app.inGame || app.playing || app.gameActive) return true;
+            if (app.game && app.game.on) return true;
             if (app.page === 'home' || app.page === 'inventory' || app.page === 'profile' || app.page === 'shop') return false;
         }
+        // If players are loaded with stats, we're in a game
+        const p = window.players;
+        if (p && p.some && p.some(x => x && x.stats)) return true;
         const quit = document.querySelector('#nav-quit, [data-page="quit"], .nav-quit');
         if (quit && visible(quit)) return true;
         return false;
@@ -676,7 +725,7 @@
         .chw-toast {
             position:fixed; top:24px; left:50%; z-index:2147483647;
             padding:7px 18px; border-radius:3px;
-            background:#1b1b1b; color:#fff;
+            background:#0d1b2a; color:#fff;
             border:1px solid #333; border-top:2px solid #4a9eff;
             font:700 12px 'Segoe UI',sans-serif; white-space:nowrap;
             cursor:pointer; letter-spacing:0.5px;
@@ -785,7 +834,7 @@
         if (!chw.limitReached || chw.adBlockDetect) return;
         if (wakes >= MAX_WAKES) return;
         if (stats.spent >= DAILY_SPEND_LIMIT) {
-            if (!menu._limitToastShown) { menu._limitToastShown = true; toast('Daily spend limit of ' + DAILY_SPEND_LIMIT + ' eggs reached!'); }
+            if (!menu._limitToastShown) { menu._limitToastShown = true; toast('Daily spend limit of ' + DAILY_SPEND_LIMIT.toLocaleString() + ' eggs reached!'); }
             return;
         }
         menu._limitToastShown = false;
@@ -799,6 +848,124 @@
     }, 1000);
 
 
+
+    // ===== AUTO RESET EVERY 10 HOURS (persists while tab is closed) =====
+    const RESET_INTERVAL_MS = 24 * 60 * 60 * 1000;
+    const RESET_KEY = 'chwLastReset';
+
+    function getResetCountdown() {
+        const last = parseInt(localStorage.getItem(RESET_KEY) || '0');
+        if (!last) { localStorage.setItem(RESET_KEY, Date.now()); return RESET_INTERVAL_MS; }
+        const remaining = RESET_INTERVAL_MS - (Date.now() - last);
+        return remaining;
+    }
+
+    function fmtCountdown(ms) {
+        if (ms <= 0) return '00:00:00';
+        const totalSecs = Math.floor(ms / 1000);
+        const h = Math.floor(totalSecs / 3600);
+        const m = Math.floor((totalSecs % 3600) / 60);
+        const s = totalSecs % 60;
+        return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
+    }
+
+    function autoReset() {
+        const remaining = getResetCountdown();
+        if (remaining <= 0) {
+            stats.plays=0; stats.won=0; stats.spent=0; stats.wakes=0; stats.skins=[]; stats.usedMs=0;
+            if (menu) menu._limitToastShown = false;
+            localStorage.setItem(RESET_KEY, Date.now());
+            save();
+            toast('Stats auto-reset (24h)');
+            log('Auto reset triggered');
+        }
+        // Update countdown display in menu
+        const el = document.getElementById('chw-countdown');
+        const bar = document.getElementById('chw-countdown-bar');
+        const r = Math.max(0, remaining);
+        if (el) el.textContent = fmtCountdown(r);
+        if (bar) bar.style.width = Math.round((r / RESET_INTERVAL_MS) * 100) + '%';
+    }
+
+    setInterval(autoReset, 1000);
+    setTimeout(autoReset, 500);
+
+    // ===== SFC DETECTOR =====
+    const sfcStyle = document.createElement('style');
+    sfcStyle.textContent = `
+        #chw-sfc-banner {
+            position:fixed; inset:0; z-index:2147483647;
+            display:flex; align-items:center; justify-content:center;
+            background:rgba(0,0,0,0.75); font-family:'Segoe UI',sans-serif;
+        }
+        #chw-sfc-box {
+            width:420px; border-radius:14px; padding:32px 28px 24px;
+            background:linear-gradient(135deg,#0f3d5c 0%,#1a6a9a 50%,#0d4a70 100%);
+            border:3px solid #4a9eff;
+            box-shadow:0 0 40px rgba(74,158,255,0.4), 0 20px 60px rgba(0,0,0,0.6);
+            text-align:center; color:#fff;
+        }
+        #chw-sfc-box .sfc-icon {
+            width:60px; height:60px; border-radius:50%;
+            background:rgba(74,158,255,0.2); border:3px solid #4a9eff;
+            display:flex; align-items:center; justify-content:center;
+            margin:0 auto 16px; font-size:28px;
+        }
+        #chw-sfc-box h2 {
+            font-size:20px; font-weight:900; text-transform:uppercase;
+            letter-spacing:1px; margin:0 0 12px;
+            text-shadow:0 0 20px rgba(74,158,255,0.8);
+            line-height:1.3;
+        }
+        #chw-sfc-box p {
+            font-size:13px; font-weight:600; color:rgba(255,255,255,0.85);
+            margin:0 0 20px; line-height:1.6;
+        }
+        #chw-sfc-box button {
+            background:#4a9eff; color:#fff; border:none;
+            padding:10px 28px; border-radius:8px;
+            font:800 14px 'Segoe UI',sans-serif;
+            cursor:pointer; letter-spacing:0.5px; text-transform:uppercase;
+            box-shadow:0 4px 14px rgba(74,158,255,0.4);
+            transition:all .15s;
+        }
+        #chw-sfc-box button:hover { background:#2a7fff; transform:translateY(-1px); }
+    `;
+    document.head.appendChild(sfcStyle);
+
+    function showSFCWarning() {
+        if (document.getElementById('chw-sfc-banner')) return;
+        const banner = document.createElement('div');
+        banner.id = 'chw-sfc-banner';
+        banner.innerHTML = `
+            <div id="chw-sfc-box">
+                <div class="sfc-icon">🛡️</div>
+                <h2>SFC Script Detected!</h2>
+                <p>StateFarm Client (SFC) was detected.<br>Turn off the SFC script and reload the page to avoid getting banned.</p>
+                <button id="chw-sfc-reload">Reload Page</button>
+            </div>
+        `;
+        document.body.appendChild(banner);
+        banner.querySelector('#chw-sfc-reload').onclick = () => location.reload();
+    }
+
+    function checkSFC() {
+        const sfcSignals = [
+            () => typeof window.SFC !== 'undefined',
+            () => typeof window.StateFarm !== 'undefined',
+            () => typeof window.__sfc !== 'undefined',
+            () => typeof window.__stateFarm !== 'undefined',
+            () => document.querySelector('script[src*="statefarm"]') !== null,
+            () => document.querySelector('script[src*="sfc"]') !== null,
+            () => !!window.sfcLoaded,
+            () => !!window.sfcActive,
+        ];
+        return sfcSignals.some(fn => { try { return fn(); } catch(e) { return false; } });
+    }
+
+    // Check on load and every 3s
+    setTimeout(() => { if (checkSFC()) showSFCWarning(); }, 2000);
+    setInterval(() => { if (checkSFC()) showSFCWarning(); }, 3000);
 
     // ===== UPDATE CHECKER =====
     function checkForUpdate() {
@@ -836,3 +1003,454 @@
     }, 100);
 
 })();
+
+// ========================================================
+// ===== SHELL SHOCKERS STATS MOD (by Virojet v2.0.5) =====
+// ===== Merged into Auto Chicken Winner Mod           =====
+// ========================================================
+
+((() => {
+  "use strict";
+  // Skip if already running or if Better HUD is active
+  if (window.ssStatsMod) return;
+  if (window.SSB_VERSION || window.__ssbSettings || window.__ssbOpenHistory) {
+    console.info('[Stats Mod] Better HUD is running, Stats Mod off.');
+    return;
+  }
+  if (window.__ssbStatsOnlyInstalled) {
+    console.info('[Stats Mod] Another copy is running.');
+    return;
+  }
+  window.__ssbStatsOnlyInstalled = true;
+
+  const VERSION = "2.0.5";
+  const TAG = "[Stats Mod]";
+  const HISTORY_KEY = "tp-statsHistory";
+  const SESSION_KEY = "tp-statsSession";
+  const SHOW_KEY = "tp-showMatchHistory";
+  const HOTKEY_KEY = "tp-statsHotkey";
+  const CODE_KEY = "tp-statsHotkeyCode";
+  const HISTORY_MAX = 40;
+  const DEFAULTS = Object.freeze({ show: true, key: "\\", code: "Backslash" });
+
+  const REGIONS = { singapore:"Singapore", uswest:"US West", sydney:"Sydney", uscentral:"US Central", useast:"US East", germany:"Germany", santiago:"Chile" };
+  const MODES = { ctf:"Capture the Spatula", king:"King of the Coop", team:"Teams", ffa:"Free for All" };
+  const MAP_NAMES = ["Abduction","Aqueduct","Backstage","Bastion","Bedrock","BioHazard","Blender","Blue","Bridge","Canyon","Cash","Castle","Castle Arena","Catacombs","Chicken Itza","Cluckgrounds","Cobalt","Courtyard","Creak","Crossed","Crowsnest","Death Pit","Dirt","Dirt Base","Downfall","Duel Pyramid","Eggcrates","Enchanted","Exposure","Facility","Feedlot","Field","Flux","Fort Flip","Foundation","Four Quarters","Gravel Stomp","Greenhouse","Growler","Haunted","Helix","Hydro","Ice Box","Indigo","Inmates","Jail Break","Jinx","Junction","King's Court","Lunar Module","Mansion","Maze Runner","Metamorph","Metro 1012","Moonbase","Mud Gulch","Nextdoor","Orbital","Outer Reach","Overcooked","Palace Siege","Quarry","Queen's Court","Raceway","Rameses","Rats","Relic","Rivals","Road","Ruins","Sanctuary","Scales","Shady Glen","Shellville","Shipyard","Sky Scratcher","Space Factory","Space Arena","Sparta","Spellbound","Stage","Starship","Stax Arena","Teggtris","Temple","Timetwist","Trainyard","Tree Fort","Two Towers","Uncovered","Vert","Wimble","Wonderland","Wreckage","Yolkido Garrison","Zoomies"];
+
+  const warned = new Set();
+  const warn = (what, err) => { if (!warned.has(what)) { warned.add(what); console.warn(TAG+" "+what+":", err); } };
+  const sound = name => { try { window.BAWK?.play?.(name); } catch(e) {} };
+  const vue = () => { const a = window.vueApp; return (a && (a.$data || a)) || {}; };
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className=cls; if (text!=null) e.textContent=text; return e; }
+  function addStyle(id, css) { if (document.getElementById(id)) return; const s=el("style",null,css); s.id=id; (document.head||document.documentElement).appendChild(s); }
+  const esc = s => String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+
+  let running=false, wanted=true, dead=false;
+
+  // Game patches removed for SFC anti-cheat safety
+  let patchReport=null;
+
+  // ---- WebSocket spy to detect match data ----
+  (() => {
+    const OrigWS = window.WebSocket;
+    if (typeof OrigWS !== 'function') return;
+    try {
+      window.WebSocket = new Proxy(OrigWS, {
+        construct(target, args, newTarget) {
+          const ws = Reflect.construct(target, args, newTarget);
+          try { noteSocket(args[0]); } catch(e) {}
+          const origOnMsg = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
+          ws.addEventListener('message', (evt) => {
+            try {
+              // When we get binary data, we're in a match
+              if (evt.data instanceof ArrayBuffer || evt.data instanceof Blob) {
+                if (!st.matchStartMs && net.code) {
+                  st.matchStartMs = Date.now();
+                  st.inMatch = true;
+                  st.gameCode = net.code;
+                  st.map = mapName() || '';
+                  st.server = serverRegion() || '';
+                  st.mode = modeNow() || 'ffa';
+                }
+              }
+            } catch(e) {}
+          });
+          return ws;
+        }
+      });
+    } catch(e) { warn('WS spy', e); }
+  })();
+
+  // ---- Tracking ----
+  const nullMap=()=>Object.create(null);
+  const st={matchStartMs:0,matchEndMs:0,inMatch:false,hadLock:false,gameCode:"",server:"",map:"",mode:"",byName:nullMap(),_snapMap:nullMap(),snapshot:[],everSeenTeams:false,kotcScore:{1:0,2:0}};
+  const net={code:"",region:""};
+  (() => {
+    const Native=window.WebSocket; if(typeof Native!=="function") return;
+    try { window.WebSocket=new Proxy(Native,{construct(t,a,n){try{noteSocket(a[0]);}catch(e){warn("Reading the match address",e);}return Reflect.construct(t,a,n);}}); } catch(e) { warn("Watching the game's connection",e); }
+  })();
+  function noteSocket(url) {
+    const u=new URL(String(url),location.href),m=/\/game\/([^/?#]+)/.exec(u.pathname||"");
+    if(!m) return;
+    if(m[1]!==net.code&&!document.pointerLockElement) st._readyForReset=true;
+    net.code=m[1];
+    const host=u.hostname.toLowerCase();
+    net.region=Object.keys(REGIONS).find(r=>host.includes(r))||"";
+  }
+
+  // Read players from DOM scoreboard (safe, no patches needed)
+  function getPlayersFromDOM() {
+    const players = [];
+    // Try scoreboard rows
+    const rows = document.querySelectorAll(
+      '.ss-scoreboard-row, .scoreboard-row, [class*="scoreRow"], [class*="score-row"], ' +
+      '#scoreboardBody tr, #scoreboard tr, .player-row'
+    );
+    rows.forEach((row, i) => {
+      const cells = row.querySelectorAll('td, [class*="cell"], span');
+      if (cells.length < 2) return;
+      const name = (cells[0] || cells[1])?.textContent?.trim();
+      if (!name) return;
+      const nums = Array.from(cells).map(c => parseInt(c.textContent) || 0).filter((n, i) => i > 0);
+      players.push({ name, kills: nums[0] || 0, deaths: nums[1] || 0, team: 0, isMe: false, _slot: i });
+    });
+    return players.length ? players : null;
+  }
+
+  function getPlayers() {
+    if (window.players && window.players.length) return window.players;
+    // Deep search vueApp for player arrays
+    try {
+      const a = window.vueApp;
+      if (a) {
+        const search = (obj, depth) => {
+          if (!obj || depth > 3 || typeof obj !== 'object') return null;
+          for (const key of Object.keys(obj)) {
+            try {
+              const val = obj[key];
+              if (Array.isArray(val) && val.length > 0 && val[0] && val[0].stats && typeof val[0].stats.kills === 'number') return val;
+              if (val && typeof val === 'object' && !Array.isArray(val)) {
+                const found = search(val, depth + 1);
+                if (found) return found;
+              }
+            } catch(e) {}
+          }
+          return null;
+        };
+        const found = search(a, 0);
+        if (found) return found;
+      }
+    } catch(e) {}
+    return null;
+  }
+  function mapName() {
+    try { const data=vue(); for(const p of window.players||[]) { const i=p&&p.gameData&&p.gameData.mapIdx; if(typeof i==="number") { if(data.maps&&data.maps[i]&&data.maps[i].name) return data.maps[i].name; if(MAP_NAMES[i]) return MAP_NAMES[i]; } } } catch(e) { warn("Reading the map",e); }
+    try { const a=vue(); for(const v of [a.game&&a.game.mapName,a.gameMap,a.mapName,a.map,a.ui&&a.ui.game&&a.ui.game.map]) { if(typeof v==="string"&&!/^(none|photo|menu|lobby|select|loading)/i.test(v.trim())) return v.trim(); } } catch(e) {}
+    return "";
+  }
+  function serverRegion() { if(net.region) return net.region; try { const id=vue().currentRegionId; if(typeof id==="string") return id; } catch(e) {} return ""; }
+  function inGame() { try { const x=window.extern; if(x&&typeof x.inGame==="boolean") return x.inGame; const g=vue().game; if(g&&typeof g.on==="boolean") return g.on; } catch(e) {} return true; }
+  function modeNow() {
+    try { const g=vue().game; if(g&&g.on&&typeof g.gameType==="number") { const m=["ffa","team","ctf","king"][g.gameType]; if(m) return m; } } catch(e) {}
+    if(st.mode==="king"||st.mode==="ctf") return st.mode;
+    const now=Date.now(),wait=document.pointerLockElement?1e4:2e3;
+    if(st._modeTs&&now-st._modeTs<wait&&st.mode) return st.mode;
+    st._modeTs=now;
+    const shown=e=>{if(!e||(e.checkVisibility&&!e.checkVisibility())) return false; const r=e.getBoundingClientRect(); return r.width>0&&r.height>0;};
+    if(shown(document.getElementById("captureContainer"))) return "king";
+    if(shown(document.getElementById("teamScores"))||shown(document.getElementById("spatulaPlayer"))) return "ctf";
+    const p=window.players; return(p&&p.some(x=>x&&(x.team===1||x.team===2)))||st.everSeenTeams?"team":"ffa";
+  }
+
+  let histMem=null,histTimer=0,histDirty=false;
+  function hist() { if(!histMem){try{histMem=JSON.parse(localStorage.getItem(HISTORY_KEY)||"[]");}catch(e){histMem=[];} if(!Array.isArray(histMem))histMem=[];} return histMem; }
+  function histWrite(now) {
+    clearTimeout(histTimer); histTimer=0;
+    if(!now){histDirty=true;if(document.pointerLockElement)return;histTimer=setTimeout(()=>histWrite(true),2000);return;}
+    histDirty=false;
+    try{if(histMem&&histMem.length)localStorage.setItem(HISTORY_KEY,JSON.stringify(histMem));else localStorage.removeItem(HISTORY_KEY);}catch(e){warn("Saving the history",e);}
+  }
+  function histSet(list){histMem=Array.isArray(list)?list:[];histWrite(true);}
+
+  function save(force) {
+    try {
+      if(force&&(histTimer||histDirty))histWrite(true);
+      if(!st.matchStartMs)return;
+      let sk=0,sd=0,sn=0;
+      for(const k of Object.keys(st.byName)){const r=st.byName[k];if(!r)continue;sk+=r.kills||0;sd+=r.deaths||0;sn++;}
+      const now=Date.now(),ready=(st.snapshot||[]).length>0&&now-st.matchStartMs>=2e4;
+      const sig=st.gameCode+"|"+st.matchStartMs+"|"+st.map+"|"+st.server+"|"+st.mode+"|"+st.kotcScore[1]+","+st.kotcScore[2]+"|"+sk+"|"+sd+"|"+sn+"|"+ready;
+      if(!force&&st._saveSig===sig&&!st._histDue&&!st._sessDue)return;
+      st._saveSig=sig;
+      const code=st.gameCode||st._synth||(st._synth="local-"+(st.matchStartMs||Date.now()));
+      if(force||!document.pointerLockElement||now-(st._sessTs||0)>=1e4){
+        st._sessTs=now;st._sessDue=0;
+        localStorage.setItem(SESSION_KEY,JSON.stringify({code,map:st.map,server:st.server,byName:st.byName,matchStartMs:st.matchStartMs,kotcScore:st.kotcScore,everSeenTeams:st.everSeenTeams,mode:st.mode,ts:now}));
+      } else st._sessDue=1;
+      if(!ready)return;
+      if(!force&&document.pointerLockElement){st._histDue=1;return;}
+      const players=st.snapshot.map(p=>({name:p.name,team:p.team,kills:p.kills,deaths:p.deaths,isMe:p.isMe}));
+      st._histDue=0;st._histTs=now;
+      const list=hist();
+      const entry={code,map:st.map,server:st.server,mode:st.mode,startMs:st.matchStartMs,endMs:st.matchEndMs||now,kotc:st.kotcScore,players};
+      const i=list.findIndex(h=>h&&h.code===code&&Math.abs((h.startMs||0)-st.matchStartMs)<15e3);
+      if(i>=0){entry.label=list[i].label;list[i]=entry;}else list.unshift(entry);
+      if(list.length>HISTORY_MAX)list.splice(HISTORY_MAX);
+      histWrite(!!force);
+    } catch(e){warn("Saving the match",e);}
+  }
+
+  function restore(code,map) {
+    try {
+      if(st._restoreDone)return false;
+      const s=JSON.parse(localStorage.getItem(SESSION_KEY)||"null");
+      if(!s||s.code!==code||!(Date.now()-(s.ts||0)<3e5))return false;
+      if(s.map&&map&&s.map!==map)return false;
+      const byName=nullMap();
+      if(s.byName&&typeof s.byName==="object"&&!Array.isArray(s.byName)){for(const k of Object.keys(s.byName)){const r=s.byName[k];if(r&&typeof r==="object"){r._ret=1;r._q=0;byName[k]=r;}}}
+      st.byName=byName;st.matchStartMs=s.matchStartMs||Date.now();st.kotcScore=s.kotcScore||{1:0,2:0};st.everSeenTeams=!!s.everSeenTeams;st.mode=s.mode||"";st._snapMap=nullMap();st._seen=[];st._restoreDone=true;return true;
+    } catch(e){return false;}
+  }
+
+  const nameOf=(p,slot)=>p.name||p.safeName||p.lw||"Player "+slot;
+  function count(rec,c) {
+    if(!c||!c.stats)return;
+    const u=0|c.stats.kills,f=0|c.stats.deaths,tk=0|c.totalKills;
+    let ud=rec._lastTK==null?0:tk-rec._lastTK;
+    if(ud<0||ud>30)ud=0;
+    const gd=u-rec._lastK;
+    const add=Math.max(gd>0?gd:0,ud);
+    if(add>0)rec.kills+=add;else if(u<rec._lastK&&rec._q)rec.kills=u;
+    const died=f>rec._lastD;
+    if(died)rec.deaths+=f-rec._lastD;else if(f<rec._lastD&&rec._q)rec.deaths=f;
+    if(rec._q&&(add>0||died))rec._q=0;
+    rec._lastK=u;rec._lastD=f;rec._lastTK=tk;
+  }
+  function flush() { try{if(!st._seen||!st._seen.length)return;for(const[rec,c]of st._seen)count(rec,c);snap();}catch(e){warn("Counting",e);} }
+  function snap() {
+    if(!st._snapMap)st._snapMap=nullMap();let si=0;
+    st.snapshot=Object.keys(st.byName).map(k=>{const o=st.byName[k],s=st._snapMap[k]||(st._snapMap[k]={id:si++});s.name=o.name;s.team=o.team;s.isMe=o.isMe;s.kills=o.kills;s.deaths=o.deaths;return s;});
+  }
+
+  function track() {
+    if(!running||document.hidden)return;
+    const read=t=>{for(const id of t===1?["captureScoreBlue","teamScoreNum1"]:["captureScoreRed","teamScoreNum2"]){const n=document.getElementById(id);if(n){const v=parseInt((n.textContent||"").trim(),10);if(Number.isFinite(v))return v;}}return 0;};
+    const blue=read(1),red=read(2);if(blue+red>0)st.kotcScore={1:blue,2:red};
+    const players=getPlayers(),locked=!!document.pointerLockElement,playing=inGame();
+    const has=playing&&!!(players&&players.some(p=>p));
+    if(has){st._lastEmptyN=st._emptyN||0;st._emptyN=0;}else st._emptyN=(st._emptyN||0)+1;
+    if(st._prevHadPlayers&&!has){st._readyForReset=true;if(!playing&&st.matchStartMs){st.matchEndMs=Date.now();st.inMatch=false;st.hadLock=false;st._prevHadPlayers=false;flush();save(true);return;}}
+    if(has){
+      if(!(locked&&st.matchStartMs&&st.inMatch&&!st._readyForReset)){
+        const map=mapName(),server=serverRegion(),code=net.code;
+        if(!st.matchStartMs||st.gameCode!==code||st._readyForReset){
+          const codeChanged=st.gameCode!==code;
+          const changed=codeChanged||(st._readyForReset&&st.matchEndMs&&Date.now()-st.matchEndMs>3e5)||(st._readyForReset&&(st._lastEmptyN||0)>=2&&st.map&&map&&st.map!==map);
+          const restored=codeChanged&&code&&restore(code,map);
+          st.matchEndMs=0;st.inMatch=true;st.hadLock=false;
+          if(changed&&!restored){st.matchStartMs=Date.now();st.byName=nullMap();st._snapMap=nullMap();st._seen=[];st.everSeenTeams=false;st.mode="";st._modeTs=0;st.kotcScore={1:0,2:0};st._seedQ=Date.now();st._synth=0;}
+          else if(!st.matchStartMs)st.matchStartMs=Date.now();
+          st._readyForReset=false;st.gameCode=code;st.map=map;st.server=server;st.mode=modeNow();
+        }
+      }
+      if(locked){st.inMatch=true;st.hadLock=true;st.matchEndMs=0;}else if(st.hadLock){st.matchEndMs=Date.now();st.inMatch=false;st.hadLock=false;}
+    }
+    st._prevHadPlayers=has;
+    if(st.inMatch){const m=modeNow(),rank={king:3,ctf:2,team:1,ffa:0};if(m&&(rank[m]||0)>=(rank[st.mode]||0))st.mode=m;if(!st.map)st.map=mapName();if(!st.server)st.server=serverRegion();}
+    if(!players||!playing)return;
+    if(!st.map)st.map=mapName();if(!st.server)st.server=serverRegion();if(!st.byName)st.byName=nullMap();if(st._seedQ&&(locked||Date.now()-st._seedQ>6e4))st._seedQ=0;
+    const curPlayers=getPlayers()||[];
+    for(const[rec,c]of st._seen||[])if(!curPlayers.includes(c))count(rec,c);
+    const present=new Set(),rows=[];
+    for(let l=0;l<players.length;l++){
+      const c=players[l];if(!c||!c.stats)continue;
+      const m=nameOf(c,l),team=c.team||0;if(team===1||team===2)st.everSeenTeams=true;
+      const u=0|c.stats.kills,f=0|c.stats.deaths,tk=0|c.totalKills;
+      const fk=m+String.fromCharCode(0)+l,bk=st.byName[m];
+      let key;
+      if(bk&&bk._slot===l)key=m;else if(st.byName[fk])key=fk;else if(bk){const owner=players[bk._slot];key=owner&&owner.stats&&nameOf(owner,bk._slot)===m?fk:m;}else key=m;
+      present.add(key);rows.push([key,st.byName[key],l,u,f,team,m,c,fk,tk]);
+    }
+    const used=new Set(),seen=[];
+    for(const row of rows){
+      let[key,rec,l,u,f,team,m,c,fk,tk]=row;
+      if(rec&&used.has(rec))rec=undefined;
+      if(!rec){const b2=st.byName[m];if(b2&&!used.has(b2)&&b2._slot===l){rec=b2;key=m;}else if(st.byName[fk]&&!used.has(st.byName[fk])){rec=st.byName[fk];key=fk;}else if(b2&&(used.has(b2)||(()=>{const o2=players[b2._slot];return o2&&o2.stats&&nameOf(o2,b2._slot)===m;})()))key=fk;else if(b2){rec=b2;key=m;}present.add(key);}
+      if(!rec)rec=st.byName[key]={name:m,team,isMe:false,kills:u,deaths:f,_lastK:u,_lastD:f,_lastTK:tk,_slot:l,_q:st._seedQ?1:0};
+      used.add(rec);seen.push([rec,c]);count(rec,c);if(rec._ret)rec._ret=0;if(rec._q&&!st._seedQ)rec._q=0;
+      rec._slot=l;rec.team=team;
+      const g=vue().game;
+      rec.isMe=(typeof window.myPlayerIdx==="number"&&l===window.myPlayerIdx)||(g&&l===g.myPlayerIdx)||c.isLocalPlayer||c.me||c.isMe||(c.name&&g&&c.name===g.myName)||rec.isMe;
+      if(rec.isMe&&st._meRec!==rec){if(st._meRec&&st._meRec.isMe)st._meRec.isMe=false;st._meRec=rec;}
+    }
+    st._seen=seen;
+    const now=Date.now();
+    for(const k of Object.keys(st.byName)){const r=st.byName[k];if(present.has(k)){r._absentTs=0;continue;}if(!r._absentTs)r._absentTs=now;if((r._q||(!r.kills&&!r.deaths))&&now-r._absentTs>4e3){delete st.byName[k];if(st._snapMap)delete st._snapMap[k];}}
+    snap();
+  }
+
+  // ---- Key / hotkey ----
+  let saved2=readSettings2();
+  function readSettings2(){const s={...DEFAULTS};try{const v=localStorage.getItem(SHOW_KEY);if(v!==null)s.show=JSON.parse(v)===true;}catch(e){}try{const raw=localStorage.getItem(HOTKEY_KEY);if(raw!==null){s.key=raw===" "?raw:raw.trim();s.code="";const c=JSON.parse(localStorage.getItem(CODE_KEY)||"null");if(c&&typeof c==="object"&&c.key===s.key&&typeof c.code==="string")s.code=c.code;}}catch(e){}return s;}
+  function onHotkey2(e){if(!running||e.repeat||!e.key||!saved2.key)return;if((e.ctrlKey||e.metaKey||e.altKey)&&!e.getModifierState("AltGraph"))return;const t=document.activeElement;if(t&&(/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)||t.isContentEditable))return;if(e.key.toLowerCase()!==saved2.key.toLowerCase()&&!(saved2.code&&e.code===saved2.code))return;e.preventDefault();const ov=document.getElementById("ssb-stats-overlay");if(ov&&ov.classList.contains("open")){sound("ui_toggletab");ov.classList.remove("open");}else{sound("ui_toggletab");openHistory2();}}
+
+  // ---- Minimal UI for Match History ----
+  const kdr2=(k,d)=>((+k||0)/Math.max(1,+d||0)).toFixed(2);
+  const modeName2=m=>MODES[m]||m||"";
+  const regionName2=r=>r?REGIONS[String(r).toLowerCase().trim()]||r:"-";
+  const fmtSecs2=s=>{if(!s||s<1)return"0s";const m=Math.floor(s/60),r=s%60;return m?`${m}m ${r}s`:`${r}s`;};
+  function when2(ms){if(!ms)return"-";const s=new Date(ms),p=n=>String(n).padStart(2,"0"),t=p(s.getHours())+":"+p(s.getMinutes());return["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][s.getMonth()]+" "+s.getDate()+" · "+t;}
+  const liveMe2=()=>(st.snapshot||[]).find(p=>p&&p.isMe)||{kills:0,deaths:0};
+  const liveDur2=()=>fmtSecs2(Math.floor(((st.matchEndMs||Date.now())-st.matchStartMs)/1000));
+  function isLive2(){const p=getPlayers();return!!st.matchStartMs&&!st._readyForReset&&inGame()&&!!(p&&p.some&&p.some(x=>x));}
+
+  function teamRows2(players){return players.sort((a,b)=>(+b.kills||0)-(+a.kills||0)||(+a.deaths||0)-(+b.deaths||0)).map((p,i)=>`<tr${p.isMe?' style="background:rgba(255,255,255,0.15)"':''}><td>${i+1}</td><td style="text-align:left;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name||"Player")}</td><td>${+p.kills||0}</td><td>${+p.deaths||0}</td><td>${kdr2(p.kills,p.deaths)}</td></tr>`).join("");}
+
+  function buildHistoryHTML(list){
+    const me=h=>(h.players||[]).find(p=>p&&p.isMe)||{kills:0,deaths:0};
+    if(!list.length)return'<div style="padding:20px;text-align:center;color:#888">No matches recorded yet. Finish a match and it shows up here.</div>';
+    return list.map(h=>{const m=me(h),k=+m.kills||0,d=+m.deaths||0;return`<div class="ssm2-row" data-code="${esc(h.code||"")}" data-start="${esc(String(h.startMs||""))}" style="display:grid;grid-template-columns:1fr 120px 90px;align-items:center;padding:8px 12px;border-bottom:1px solid #1e3a5f;cursor:pointer;transition:background .1s" onmouseover="this.style.background='#0f2540'" onmouseout="this.style.background=''"><div><div style="font-weight:800;font-size:12px;color:#e0e0e0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(h.label||h.code||"-")}</div><div style="font-size:10px;color:#666;margin-top:2px">${[h.map,modeName2(h.mode),h.server&&regionName2(h.server)].filter(Boolean).map(esc).join(" · ")||"&nbsp;"}</div></div><div style="font-size:10px;color:#888;text-align:center">${when2(h.startMs)}</div><div style="text-align:right"><div style="font-size:13px;font-weight:800;color:#fff">${k} / ${d}</div><div style="font-size:10px;color:#666">KDR ${kdr2(k,d)}</div></div></div>`;}).join("");}
+
+  const SSM2_CSS=`
+    #ssm2-overlay{position:fixed;inset:0;z-index:2147483645;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.6);font-family:'Segoe UI',sans-serif}
+    #ssm2-overlay.open{display:flex}
+    #ssm2-panel{width:680px;max-height:80vh;border-radius:6px;overflow:hidden;background:#0d1b2a;border:1px solid #1e3a5f;box-shadow:0 20px 60px rgba(0,0,0,0.9),0 0 0 1px rgba(74,158,255,0.1);display:flex;flex-direction:column}
+    #ssm2-panel *{box-sizing:border-box;font-size:inherit;letter-spacing:normal}
+    #ssm2-head{background:#0a1520;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #1e3a5f;flex-shrink:0}
+    #ssm2-head-title{font-size:13px;font-weight:800;color:#e0e0e0;letter-spacing:1px;text-transform:uppercase}
+    #ssm2-head-sub{font-size:10px;color:#555}
+    #ssm2-tabs{display:flex;background:#0a1520;border-bottom:1px solid #1e3a5f;flex-shrink:0}
+    .ssm2-tab{flex:1;padding:7px;text-align:center;font-size:10px;font-weight:800;letter-spacing:0.8px;color:#4a7aaa;border:none;background:transparent;cursor:pointer;text-transform:uppercase;border-bottom:2px solid transparent}
+    .ssm2-tab.active{color:#fff;border-bottom-color:#4a9eff}
+    #ssm2-body{flex:1;overflow-y:auto;min-height:0}
+    #ssm2-body::-webkit-scrollbar{width:3px}
+    #ssm2-body::-webkit-scrollbar-track{background:#0a1520}
+    #ssm2-body::-webkit-scrollbar-thumb{background:#1e3a5f}
+    #ssm2-body::-webkit-scrollbar-thumb:hover{background:#2a5a8f}
+    #ssm2-section-head{padding:5px 12px 4px;background:#0a1a2e;border-bottom:1px solid #1e3a5f;font-size:9px;font-weight:800;color:#4a9eff;letter-spacing:1px;text-transform:uppercase}
+    #ssm2-live-score table{width:100%;border-collapse:collapse}
+    #ssm2-live-score th{padding:5px 8px;font-size:10px;font-weight:800;color:#666;text-transform:uppercase;letter-spacing:0.5px;text-align:center;border-bottom:1px solid #1e3a5f}
+    #ssm2-live-score th:nth-child(2){text-align:left}
+    #ssm2-live-score td{padding:5px 8px;font-size:12px;color:#ccc;text-align:center;border-bottom:1px solid #1e1e1e}
+    #ssm2-live-score td:nth-child(2){text-align:left;font-weight:700;color:#e0e0e0}
+    #ssm2-foot{padding:6px 12px;background:#0a1520;border-top:1px solid #1e3a5f;display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
+    .ssm2-btn{background:#0f2540;color:#7ab8d4;border:1px solid #1e3a5f;padding:3px 10px;border-radius:2px;font-size:9px;font-weight:800;cursor:pointer;letter-spacing:0.5px;text-transform:uppercase}
+    .ssm2-btn:hover{background:#4a9eff;color:#fff;border-color:#4a9eff}
+    .ssm2-close{background:none;border:none;color:#555;cursor:pointer;font-size:16px;line-height:1;padding:0 2px}
+    .ssm2-close:hover{color:#ff5f57}
+  `;
+
+  let ssm2menu=null,ssm2tab='hist';
+  function buildSSM2(){
+    if(ssm2menu||!document.body)return;
+    addStyle('ssm2-style',SSM2_CSS);
+    ssm2menu=document.createElement('div');
+    ssm2menu.id='ssm2-overlay';
+    ssm2menu.innerHTML=`<div id="ssm2-panel"><div id="ssm2-head"><span id="ssm2-head-title">Match History</span><div style="display:flex;align-items:center;gap:8px"><span id="ssm2-head-sub"></span><button class="ssm2-close" id="ssm2-close">✕</button></div></div><div id="ssm2-tabs"><button class="ssm2-tab active" data-tab="hist">History</button><button class="ssm2-tab" data-tab="live">Live</button></div><div id="ssm2-body"></div><div id="ssm2-foot"><span class="ssm2-hint" id="ssm2-hint" style="font-size:9px;color:#555;text-transform:uppercase;letter-spacing:0.5px"></span><button class="ssm2-btn" id="ssm2-clear">Clear History</button></div></div>`;
+    document.body.appendChild(ssm2menu);
+    ssm2menu.querySelector('#ssm2-close').onclick=()=>closeSSM2();
+    ssm2menu.addEventListener('click',e=>{if(e.target===ssm2menu)closeSSM2();});
+    ssm2menu.querySelectorAll('.ssm2-tab').forEach(t=>{t.onclick=()=>{ssm2tab=t.dataset.tab;ssm2menu.querySelectorAll('.ssm2-tab').forEach(x=>x.classList.remove('active'));t.classList.add('active');renderSSM2();};});
+    ssm2menu.querySelector('#ssm2-clear').onclick=async()=>{if(confirm('Clear all match history?')){histSet([]);renderSSM2();}};
+    ssm2menu.addEventListener('keydown',e=>{if(e.key==='Escape')closeSSM2();});
+    renderSSM2();
+  }
+
+  function renderSSM2(){
+    if(!ssm2menu)return;
+    const body=ssm2menu.querySelector('#ssm2-body');
+    const hint=ssm2menu.querySelector('#ssm2-hint');
+    if(ssm2tab==='live'){
+      ssm2menu.querySelector('#ssm2-head-title').textContent='Live Match';
+      const mode=st.mode||modeNow();const on=!!st.matchStartMs;
+      const t={1:[],2:[],0:[]};for(const p of st.snapshot||[])if(p)t[p.team===1||p.team===2?p.team:0].push(p);
+      let html='';
+      const tbl=(title,color,players)=>{if(!players.length)return'';return`<div style="padding:0 0 8px"><div style="padding:6px 12px;font-size:10px;font-weight:800;color:${color};border-bottom:1px solid #1e3a5f;text-transform:uppercase;letter-spacing:1px">${title} (${players.length})</div><table style="width:100%;border-collapse:collapse"><thead><tr><th style="padding:4px 8px;font-size:10px;font-weight:800;color:#4a7aaa;text-transform:uppercase;text-align:center;border-bottom:1px solid #1e3a5f">#</th><th style="padding:4px 8px;text-align:left;font-size:10px;font-weight:800;color:#4a7aaa;text-transform:uppercase;border-bottom:1px solid #1e3a5f">Player</th><th style="padding:4px 8px;font-size:10px;font-weight:800;color:#4a7aaa;text-transform:uppercase;text-align:center;border-bottom:1px solid #1e3a5f">K</th><th style="padding:4px 8px;font-size:10px;font-weight:800;color:#4a7aaa;text-transform:uppercase;text-align:center;border-bottom:1px solid #1e3a5f">D</th><th style="padding:4px 8px;font-size:10px;font-weight:800;color:#4a7aaa;text-transform:uppercase;text-align:center;border-bottom:1px solid #1e3a5f">KDR</th></tr></thead><tbody>${teamRows2(players)}</tbody></table></div>`;};
+      if(t[1].length||t[2].length){html+=tbl('Blue Team','#4a9eff',t[1]);html+=tbl('Red Team','#ff5f57',t[2]);}
+      if(t[0].length)html+=tbl('Players','#e0e0e0',t[0]);
+      body.innerHTML=html||'<div style="padding:20px;text-align:center;color:#555;font-size:11px;text-transform:uppercase;letter-spacing:1px">No live data yet. Join a match.</div>';
+      if(hint)hint.textContent=on?'Duration: '+liveDur2():'Not in a match';
+    } else {
+      ssm2menu.querySelector('#ssm2-head-title').textContent='Match History';
+      const list=hist().filter(h=>h&&typeof h==='object');
+      body.innerHTML=buildHistoryHTML(list);
+      if(hint)hint.textContent=list.length+' matches saved';
+      body.querySelectorAll('.ssm2-row').forEach(row=>{row.onclick=()=>openMatch2(list.find(h=>h&&h.code===(row.dataset.code||'')&&String(h.startMs||'')===(row.dataset.start||'')));});
+    }
+  }
+
+  function openMatch2(h){
+    if(!h)return;
+    const body=ssm2menu&&ssm2menu.querySelector('#ssm2-body');if(!body)return;
+    const mode=h.mode||'ffa';const t={1:[],2:[],0:[]};for(const p of h.players||[])if(p)t[p.team===1||p.team===2?p.team:0].push(p);
+    const tbl=(title,color,players)=>{if(!players.length)return'';return`<div style="padding:0 0 8px"><div style="padding:6px 12px;font-size:10px;font-weight:800;color:${color};border-bottom:1px solid #1e3a5f;text-transform:uppercase;letter-spacing:1px">${title}</div><table style="width:100%;border-collapse:collapse"><thead><tr><th style="padding:4px 8px;font-size:9px;color:#4a7aaa;text-transform:uppercase;text-align:center;border-bottom:1px solid #1e3a5f">#</th><th style="padding:4px 8px;text-align:left;font-size:9px;color:#4a7aaa;text-transform:uppercase;border-bottom:1px solid #1e3a5f">Player</th><th style="padding:4px 8px;font-size:9px;color:#4a7aaa;text-transform:uppercase;text-align:center;border-bottom:1px solid #1e3a5f">K</th><th style="padding:4px 8px;font-size:9px;color:#4a7aaa;text-transform:uppercase;text-align:center;border-bottom:1px solid #1e3a5f">D</th><th style="padding:4px 8px;font-size:9px;color:#4a7aaa;text-transform:uppercase;text-align:center;border-bottom:1px solid #1e3a5f">KDR</th></tr></thead><tbody>${teamRows2(players)}</tbody></table></div>`;};
+    let html=`<div style="padding:6px 12px;background:#0a1a2e;border-bottom:1px solid #1e3a5f;display:flex;gap:6px;flex-wrap:wrap"><button class="ssm2-btn" id="ssm2-back" style="margin-right:auto">← Back</button><span style="font-size:10px;color:#666;align-self:center">${[h.map,modeName2(h.mode),h.server&&regionName2(h.server),when2(h.startMs)].filter(Boolean).map(esc).join(' · ')}</span></div>`;
+    if(t[1].length||t[2].length){html+=tbl('Blue Team','#4a9eff',t[1]);html+=tbl('Red Team','#ff5f57',t[2]);}
+    if(t[0].length)html+=tbl('Players','#e0e0e0',t[0]);
+    body.innerHTML=html;
+    body.querySelector('#ssm2-back').onclick=()=>renderSSM2();
+  }
+
+  function openHistory2(){buildSSM2();if(ssm2menu){ssm2menu.classList.add('open');ssm2tab='hist';ssm2menu.querySelectorAll('.ssm2-tab').forEach(t=>{t.classList.toggle('active',t.dataset.tab==='hist');});renderSSM2();}}
+  function closeSSM2(){if(ssm2menu)ssm2menu.classList.remove('open');}
+
+  // Live tick
+  let liveTickTimer=0;
+  function startLiveTick(){clearInterval(liveTickTimer);liveTickTimer=setInterval(()=>{if(ssm2menu&&ssm2menu.classList.contains('open')&&ssm2tab==='live')renderSSM2();},1000);}
+
+  // The home screen button (after Game Mode)
+  function injectHistBtn(){
+    if(!running||document.pointerLockElement)return;
+    if(document.getElementById('ssm2-hist-btn'))return;
+    const grp=document.querySelector('.play-panel-btn-group');if(!grp)return;
+    const btn=document.createElement('button');
+    btn.id='ssm2-hist-btn';btn.type='button';btn.className='ss_button btn_big btn_blue bevel_blue box_relative';
+    btn.style.cssText='width:1.8em;min-width:1.8em;height:1.8em;padding:0;border-radius:50%;display:flex;align-items:center;justify-content:center';
+    btn.innerHTML=`<svg id="ssm2-hist-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="width:0.8em;height:0.8em;display:block;overflow:visible;filter:drop-shadow(0.1em 0.1em 0 rgba(0,0,0,0.3))">
+      <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z"/>
+      <circle cx="12" cy="9" r="2.5"/>
+    </svg>`;
+    // inject rewind keyframe once
+    if (!document.getElementById('ssm2-btn-style')) {
+      const bs = document.createElement('style');
+      bs.id = 'ssm2-btn-style';
+      bs.textContent = `
+        #ssm2-hist-btn { transition:filter 0.15s; }
+        #ssm2-hist-btn:hover { filter:brightness(1.2); }
+        #ssm2-hist-btn:hover #ssm2-hist-ico { animation:ssm2-pin-bounce 0.5s cubic-bezier(.22,.68,0,1.4); }
+        @keyframes ssm2-pin-bounce {
+          0%   { transform:translateY(0) scale(1); }
+          30%  { transform:translateY(-4px) scale(1.15); }
+          60%  { transform:translateY(1px) scale(0.95); }
+          100% { transform:translateY(0) scale(1); }
+        }
+      `;
+      document.head.appendChild(bs);
+    }
+    btn.title='Match History';
+    btn.onclick=e=>{e.preventDefault();e.stopPropagation();sound('ui_toggletab');openHistory2();};
+    const anchor=[...grp.children].find(c=>c.classList.contains('btn_game_mode')&&!c.classList.contains('mod-server-clone'));
+    grp.insertBefore(btn,anchor?anchor.nextSibling:null);
+  }
+
+  // ---- Start/stop ----
+  let trackTimer2=0,saveTimer2=0,menuTimer2=0;
+  function start2(){
+    if(running||dead||!wanted)return;
+    running=true;saved2=readSettings2();
+    trackTimer2=setInterval(track,1000);
+    saveTimer2=setInterval(save,3000);
+    menuTimer2=setInterval(()=>{if(!document.pointerLockElement){injectHistBtn();}},1000);
+    document.addEventListener('keydown',onHotkey2,true);
+    window.addEventListener('beforeunload',()=>{flush();save(true);});
+    startLiveTick();
+  }
+  function standDown2(){if(dead)return;dead=true;clearInterval(trackTimer2);clearInterval(saveTimer2);clearInterval(menuTimer2);clearInterval(liveTickTimer);document.removeEventListener('keydown',onHotkey2,true);}
+  function betterHud2(){return!!(window.SSB_VERSION||window.__ssbSettings||window.__ssbOpenHistory);}
+
+  window.ssStatsMod={version:VERSION,openHistory:()=>{if(running)openHistory2();},close:()=>closeSSM2(),status:()=>({running,live:isLive2(),match:{code:st.gameCode,map:st.map,server:st.server,mode:st.mode,startMs:st.matchStartMs,endMs:st.matchEndMs}})};
+
+  function boot2(){if(betterHud2()){standDown2();return;}start2();}
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot2,{once:true});
+  else boot2();
+})());
