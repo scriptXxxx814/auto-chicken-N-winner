@@ -7,7 +7,7 @@
 // @match        *://*.shellshock.io/*
 // @match        *://shellshockers.*/*
 // @grant        none
-// @run-at       document-idle
+// @run-at       document-start
 // ==/UserScript==
 
 (function () {
@@ -94,6 +94,20 @@
     let menu = null, paneStats = null, paneLog = null, statsBody = null, logList = null;
     let tabStats = null, tabLog = null;
     let menuVisible = true;
+    let tabTiers = null, paneTiers = null, tabMods = null, paneMods = null;
+    function setMenuVisible(v) {
+        menuVisible = v;
+        if (!menu) return;
+        if (v) {
+            menu.style.display = 'block';
+            menu.classList.remove('chw-closing');
+            menu.classList.add('chw-opening');
+        } else {
+            menu.classList.remove('chw-opening');
+            menu.classList.add('chw-closing');
+            setTimeout(() => { if (!menuVisible && menu) menu.style.display = 'none'; }, 180);
+        }
+    }
 
     // Find egg icon from page
     function getEggIconSrc() {
@@ -216,9 +230,14 @@
     const mhStyle = document.createElement('style');
     mhStyle.textContent = `
         #chw-menu * { box-sizing:border-box; margin:0; padding:0; }
+        @keyframes chw-menu-in  { from { opacity:0; transform:scale(0.62) translateY(-10px); } to { opacity:1; transform:scale(0.72) translateY(0); } }
+        @keyframes chw-menu-out { from { opacity:1; transform:scale(0.72); } to { opacity:0; transform:scale(0.64) translateY(-8px); } }
+        #chw-menu.chw-opening { animation:chw-menu-in .18s ease-out both; }
+        #chw-menu.chw-closing { animation:chw-menu-out .16s ease-in both; }
+        #chw-menu.chw-collapsed > :not(.mh-titlebar) { display:none !important; }
         #chw-menu {
             position:fixed; top:420px; left:10px; z-index:2147483646;
-            width:260px;
+            width:300px;
             font-family:'Segoe UI',Arial,sans-serif;
             transform:scale(0.72); transform-origin:top left;
             border-radius:0;
@@ -370,7 +389,8 @@
         menu.appendChild(titlebar);
 
         // close btn
-        titlebar.querySelector('.close').onclick = () => { menuVisible = false; menu.style.display = 'none'; };
+        titlebar.querySelector('.close').onclick = () => setMenuVisible(false);
+        titlebar.querySelector('.min').onclick = () => menu.classList.toggle('chw-collapsed');
 
         // Tabs
         const tabs = document.createElement('div');
@@ -381,12 +401,31 @@
         tabLog = document.createElement('button');
         tabLog.className = 'mh-tab';
         tabLog.textContent = 'Logs';
+        tabTiers = document.createElement('button');
+        tabTiers.className = 'mh-tab';
+        tabTiers.textContent = 'Tiers';
+        tabMods = document.createElement('button');
+        tabMods.className = 'mh-tab';
+        tabMods.textContent = 'Mods';
         tabs.appendChild(tabStats);
         tabs.appendChild(tabLog);
+        tabs.appendChild(tabTiers);
+        tabs.appendChild(tabMods);
         menu.appendChild(tabs);
 
-        tabStats.onclick = () => { tabStats.className='mh-tab active'; tabLog.className='mh-tab'; paneStats.style.display='block'; paneLog.style.display='none'; };
-        tabLog.onclick   = () => { tabLog.className='mh-tab active'; tabStats.className='mh-tab'; paneLog.style.display='block'; paneStats.style.display='none'; renderLog(); };
+        const showTab = (name) => {
+            const map = { stats:[tabStats,paneStats], log:[tabLog,paneLog], tiers:[tabTiers,paneTiers], mods:[tabMods,paneMods] };
+            for (const k in map) {
+                const on = k === name;
+                map[k][0].className = 'mh-tab' + (on ? ' active' : '');
+                if (map[k][1]) map[k][1].style.display = on ? 'block' : 'none';
+            }
+            if (name === 'log') renderLog();
+        };
+        tabStats.onclick = () => showTab('stats');
+        tabLog.onclick   = () => showTab('log');
+        tabTiers.onclick = () => showTab('tiers');
+        tabMods.onclick  = () => showTab('mods');
 
         // Stats pane
         paneStats = document.createElement('div');
@@ -506,35 +545,65 @@
         paneLog.appendChild(logFoot);
         menu.appendChild(paneLog);
 
+        // Tiers pane (Chick'n Winner drop table)
+        paneTiers = document.createElement('div');
+        paneTiers.style.display = 'none';
+        const tsh = document.createElement('div');
+        tsh.className = 'mh-section-head';
+        tsh.innerHTML = "— Chick'n Winner Tiers";
+        paneTiers.appendChild(tsh);
+        const tierColors = { 1:'#86efac', 2:'#94a3b8', 3:'#4ade80', 4:'#38bdf8', 5:'#c084fc', 6:'#ffd700', 7:'#ff4500' };
+        for (let i = 7; i >= 1; i--) {
+            const t = CHW_TIERS[i];
+            const tr = document.createElement('div');
+            tr.className = 'mh-row';
+            tr.innerHTML =
+                '<span class="mh-row-label" style="color:' + tierColors[i] + '!important;font-weight:800">' + t.emoji + ' T' + i + ' ' + t.name + '</span>' +
+                '<span class="mh-row-val">' + t.eggs.toLocaleString() + ' <span class="mh-row-sub">· ' + t.rate + '</span></span>';
+            paneTiers.appendChild(tr);
+        }
+        const tfoot = document.createElement('div');
+        tfoot.className = 'mh-footer';
+        tfoot.innerHTML = '<span class="mh-hint">Estimated pull rates</span><span class="mh-hint">shellshockers wiki</span>';
+        paneTiers.appendChild(tfoot);
+        menu.appendChild(paneTiers);
+
+        paneMods = buildModsPane();
+        menu.appendChild(paneMods);
+
         logFoot.querySelector('#chw-log-clear').onclick = () => { rewardLog = []; saveLog(); logFoot.querySelector('.mh-hint').textContent = '0 entries'; };
 
         document.body.appendChild(menu);
 
-        // Drag
-        const SCALE = 0.72;
+        // Drag: 1:1 with the mouse (the menu scales from its top-left corner, so left/top are screen pixels)
         let drag = null;
-        titlebar.addEventListener('mousedown', (e) => {
-            if (e.target.classList.contains('mh-titlebar-btn')) return;
-            const curLeft = parseFloat(menu.style.left) || 0;
-            const curTop  = parseFloat(menu.style.top)  || 0;
-            // Store start mouse pos and start menu pos
-            drag = {
-                startX: e.clientX,
-                startY: e.clientY,
-                origLeft: curLeft,
-                origTop: curTop
-            };
+        titlebar.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0 || e.target.classList.contains('mh-titlebar-btn')) return;
+            const r = menu.getBoundingClientRect();
+            drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+            try { titlebar.setPointerCapture(e.pointerId); } catch (err) {}
             e.preventDefault();
         });
-        document.addEventListener('mousemove', (e) => {
+        titlebar.addEventListener('pointermove', (e) => {
             if (!drag) return;
-            // Divide delta by scale so 1px mouse = 1px menu movement
-            const dx = (e.clientX - drag.startX) / SCALE;
-            const dy = (e.clientY - drag.startY) / SCALE;
-            menu.style.left = (drag.origLeft + dx) + 'px';
-            menu.style.top  = (drag.origTop  + dy) + 'px';
+            const x = Math.max(0, Math.min(window.innerWidth - 60, e.clientX - drag.dx));
+            const y = Math.max(0, Math.min(window.innerHeight - 30, e.clientY - drag.dy));
+            menu.style.left = x + 'px';
+            menu.style.top  = y + 'px';
         });
-        document.addEventListener('mouseup', () => { drag = null; });
+        const endDrag = () => {
+            if (!drag) return;
+            drag = null;
+            try { localStorage.setItem('chwMenuPos', JSON.stringify({ x: parseFloat(menu.style.left), y: parseFloat(menu.style.top) })); } catch (err) {}
+        };
+        titlebar.addEventListener('pointerup', endDrag);
+        titlebar.addEventListener('pointercancel', endDrag);
+        // Double-click the title bar to snap back under the Shop tab
+        titlebar.addEventListener('dblclick', (e) => {
+            if (e.target.classList.contains('mh-titlebar-btn')) return;
+            try { localStorage.removeItem('chwMenuPos'); } catch (err) {}
+            pinBelowShop(true);
+        });
 
         foot.querySelector('#chw-reset').onclick = () => {
             stats.plays=0; stats.won=0; stats.spent=0; stats.wakes=0; stats.skins=[]; stats.usedMs=0; save();
@@ -549,8 +618,18 @@
 
     }
 
-    function pinBelowShop() {
+    function pinBelowShop(force) {
         if (!menu) return;
+        if (force !== true) {
+            try {
+                const p = JSON.parse(localStorage.getItem('chwMenuPos'));
+                if (p && isFinite(p.x) && isFinite(p.y)) {
+                    menu.style.left = Math.max(0, Math.min(window.innerWidth - 60, p.x)) + 'px';
+                    menu.style.top  = Math.max(0, Math.min(window.innerHeight - 30, p.y)) + 'px';
+                    return;
+                }
+            } catch (err) {}
+        }
         const btns = Array.from(document.querySelectorAll('a, button, div, li'));
         const shop = btns.find(el => visible(el) && /^shop$/i.test((el.textContent || '').trim()));
         if (!shop) return;
@@ -591,6 +670,15 @@
             return;
         }
         const eggSrc = getEggIconSrc();
+        const TIER_COLORS = {
+            'Mythical':  '#ff4500',
+            'Leggacy':   '#ffd700',
+            'Souvenir':  '#c084fc',
+            'Clutch':    '#38bdf8',
+            'Precious':  '#4ade80',
+            'Limited':   '#94a3b8',
+            'Fresh':     '#86efac',
+        };
         entries.forEach(entry => {
             const row = document.createElement('div');
             row.className = 'mh-log-row';
@@ -598,6 +686,19 @@
             left.className = 'mh-log-left';
             if (entry.type === 'egg' && eggSrc) {
                 left.innerHTML = '<img src="' + eggSrc + '" class="mh-log-ico" onerror="this.outerHTML=\'🥚\'"> ' + entry.label;
+            } else if (entry.type === 'skin') {
+                // Check if label has tier info
+                const tierMatch = entry.label.match(/· (.+?) \((.+?)\)$/);
+                if (tierMatch) {
+                    const tierName = tierMatch[1].replace(/^.+? /, ''); // strip emoji
+                    const color = Object.entries(TIER_COLORS).find(([k]) => tierMatch[1].includes(k));
+                    const itemName = entry.label.split(' · ')[0];
+                    left.innerHTML = '🎩 ' + itemName +
+                        ' <span style="color:' + (color ? color[1] : '#888') + ';font-size:9px;font-weight:800;margin-left:3px">' +
+                        tierMatch[1] + ' (' + tierMatch[2] + ')</span>';
+                } else {
+                    left.textContent = '🎩 ' + entry.label;
+                }
             } else {
                 left.textContent = (entry.type === 'egg' ? '🥚 ' : '🎩 ') + entry.label;
             }
@@ -619,8 +720,7 @@
         if (e.ctrlKey || e.altKey || e.metaKey) return;
         const t = e.target;
         if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-        menuVisible = !menuVisible;
-        if (menu) menu.style.display = menuVisible ? 'block' : 'none';
+        setMenuVisible(!menuVisible);
     });
 
     // ===== IN-GAME DETECTION =====
@@ -647,7 +747,7 @@
             if (inGame !== menu._lastInGame) {
                 menu._debounceCount = (menu._debounceCount || 0) + 1;
                 if (menu._debounceCount >= 2) {
-                    if (inGame) { menu.style.display = 'none'; menuVisible = false; }
+                    setMenuVisible(!inGame);
                     menu._lastInGame = inGame;
                     menu._debounceCount = 0;
                 }
@@ -670,6 +770,79 @@
     });
 
     // ===== REWARD LOGGER =====
+    // Chicken Winner tier info
+    const CHW_TIERS = {
+        1: { name: 'Fresh',    eggs: 50,     rate: '25.3%', emoji: '🟩' },
+        2: { name: 'Limited',  eggs: 100,    rate: '46.2%', emoji: '🟦' },
+        3: { name: 'Precious', eggs: 200,    rate: '23.2%', emoji: '✨' },
+        4: { name: 'Clutch',   eggs: 500,    rate: '3.6%',  emoji: '💎' },
+        5: { name: 'Souvenir', eggs: 1000,   rate: '1.5%',  emoji: '⭐' },
+        6: { name: 'Leggacy',  eggs: 10000,  rate: '0.13%', emoji: '💀' },
+        7: { name: 'Mythical', eggs: 100000, rate: '0.08%', emoji: '🔥' },
+    };
+
+    // Full item→tier lookup from shellshockers.fandom.com/wiki/Chick%27n_Winner
+    const CHW_ITEM_TIERS = {
+        // Hats
+        'Sandcastle Hat':1,'Scary Balloon Hat':1,'Glasses':1,'Golden Egg Trophy':1,'30/30 Hat':1,
+        'Train Conductor':2,'Orange Toxic Bandana':2,'Gravy Hat':2,'Beret':2,'Photobooth Crown':2,'Star Bandana':2,
+        'Skull Hat':3,'Blue & Yellow Toque':3,'JWBerry 3D Glasses':3,'Bugs Hair':3,'Wero Viking Hair':3,'Android Hat':3,
+        'Tactical Vest':4,'Piano Hat':4,'Bronze Skull Hat':4,'Surgical Mask Smile':4,'Frisbee Damage Hat':4,'Bronze Chicken Skull Hat':4,'Gelatinous Cube Hat':4,'Dollar Sign Glasses':4,
+        'BBEgg Hat':5,'Silver Chicken Skull Hat':5,'Slashy Camp Mask':5,'The Cybercluck':5,
+        'Gold Skull Hat':6,'Scavenger Hunt Hat':6,'Gold Chicken Skull Hat':6,'Albino Book Hat':6,'Discord Dev Day Crown':6,'Jason Mask':6,'Mmm Donut Hat':6,'Chef Hat':6,'Definitely not Egg':6,
+        'Drenched Bros':1,'Beehive Hat':1,'Happy Bear Hat':1,'Silver Skull Hat':5,'Pigtails Hair':2,
+        // Stamps
+        'Nate\'s Noodly Appendages Stamp':1,'Bacon Bacon Stamp':1,'Cut Diamond Stamp':1,
+        'Tyrant Stamp':2,'Mecha-Nate Bottle Stamp':2,'Polarized Moon Stamp':2,'Mecha-Nate Squaree Stamp':4,
+        'Trophy #1 Stamp':3,'GoE Sigil - Squid Stamp':3,'Mecha-Nate Suckerguy Stamp':3,'RAWR Stamp':3,'Game Of The Year Stamp':3,'Mecha-Nate Down Stamp':3,
+        'Pixel Deal With It Sunglasses Stamp':4,'Hazmatt POG Stamp':4,
+        'Pixel Heart Stamp':5,'Griffin Chin Stamp':5,'Ganbaru Okan Stamp':5,'The Jaw Stamp':5,'Biggest Mouth Stamp':5,
+        'No Trying Stamp':6,'Mecha-Nate Up Stamp':6,'Mecha-Nate Gurfield Stamp':6,
+        'Mecha-Nate Moai Stamp':7,'Mecha-Nate Creep Stamp':7,
+        // Eggk-47
+        'Mecha-Eggk-47':2,'Flame Eggk-47':7,'Albino Eggk-47':7,
+        // Scrambler
+        'BWD Fan-art Scrambler':3,'Mecha-Scrambler':4,'Green Snake Scrambler':6,
+        // Free Ranger
+        'Mecha-Free Ranger':3,'Rainbow Free Ranger':2,'lifeofnurse Free Ranger':5,'Flame Free Ranger':7,'Buck Rogers Free Ranger':7,
+        // RPEGG
+        'Eggpire RPEGG':4,'Buck Rogers RPEGG':7,'Flame RPEGG':7,
+        // Whipper
+        'Car Whipper':2,'Flame Whipper':7,
+        // Crackshot
+        'Farm Crackshot':2,'Wooden Grove Crackshot':5,
+        // Tri-Hard
+        'Pencil Tri-Hard':3,'Albino Snake Tri-Hard':7,'Buck Rogers Tri-Hard':7,
+        // Cluck 9mm
+        'Mecha-Cluck 9mm':1,'Steampunk Cluck 9mm':1,'Raid Land Cluck 9mm':6,'Buck Rogers Cluck 9mm':6,
+        // Grenade
+        'Apple Grenade':1,'Nuke Zone Grenade':1,'Country Singer Grenade':4,'Red Shell Grenade':4,'Buck Rogers Grenade':7,
+        // Melee
+        'Eggflation Whisk':5,'Mecha-Hammer':5,'Medieval Key Melee':5,'Buck Rogers Melee':7,'Albino Snake Melee':7,
+    };
+
+    function getTierForItem(id) {
+        try {
+            const item = window.extern.catalog.findItemById(id);
+            if (!item) return null;
+            const name = item.name || item.item_name || item.itemName || item.title || '';
+            // Look up by name first
+            if (name && CHW_ITEM_TIERS[name] !== undefined) {
+                return CHW_TIERS[CHW_ITEM_TIERS[name]];
+            }
+            // Fallback: guess by egg value
+            const price = item.price || item.cost || item.value || item.eggs || 0;
+            if (price >= 100000) return CHW_TIERS[7];
+            if (price >= 10000)  return CHW_TIERS[6];
+            if (price >= 1000)   return CHW_TIERS[5];
+            if (price >= 500)    return CHW_TIERS[4];
+            if (price >= 200)    return CHW_TIERS[3];
+            if (price >= 100)    return CHW_TIERS[2];
+            if (price >= 50)     return CHW_TIERS[1];
+        } catch(e) {}
+        return null;
+    }
+
     function nameForItem(id) {
         try {
             const item = window.extern.catalog.findItemById(id);
@@ -689,7 +862,13 @@
         if (sig === lastRewardSig) return;
         lastRewardSig = sig;
         if (eggs) { stats.won += eggs; addLogEntry((eggs > 0 ? '+' : '') + eggs + ' eggs', 'egg'); }
-        ids.forEach((id) => { const name = nameForItem(id); stats.skins.push(name); addLogEntry(name, 'skin'); });
+        ids.forEach((id) => {
+            const name = nameForItem(id);
+            const tier = getTierForItem(id);
+            const label = tier ? name + ' · ' + tier.emoji + ' ' + tier.name + ' (' + tier.rate + ')' : name;
+            stats.skins.push(name);
+            addLogEntry(label, 'skin');
+        });
         save();
     }, 200);
 
@@ -764,9 +943,24 @@
         lastReady = ready;
     }, 500);
 
-    // ===== AUTO OPEN =====
+    // ===== AUTO CLICK WIN PRIZES BUTTON =====
+    (function prizesLoop() {
+        setTimeout(() => {
+            try {
+                if (!isInGame()) {
+                    const btns = Array.from(document.querySelectorAll('button, a, [class*="btn" i]'));
+                    const prizesBtn = btns.find(el => visible(el) && /win prizes/i.test((el.textContent || '').trim()));
+                    if (prizesBtn) { log('Clicking Win Prizes button'); prizesBtn.click(); }
+                }
+            } catch (err) {}
+            prizesLoop();
+        }, 8000 + Math.random() * 2000); // every 8-10 seconds
+    })();
+
+    // ===== AUTO OPEN (home page only) =====
     setInterval(() => {
         if (!stats.autoOpen) return;
+        if (isInGame()) return; // never open in a lobby/game
         const app = window.vueApp;
         if (!app || !app.chw) return;
         const chw = app.chw;
@@ -967,29 +1161,242 @@
     setTimeout(() => { if (checkSFC()) showSFCWarning(); }, 2000);
     setInterval(() => { if (checkSFC()) showSFCWarning(); }, 3000);
 
-    // ===== UPDATE CHECKER =====
-    function checkForUpdate() {
-        fetch(RAW_URL + '?nocache=' + Date.now())
-            .then(r => r.text())
-            .then(text => {
-                const match = text.match(/@version\s+([\d.]+)/);
-                if (!match) return;
-                if (match[1] !== CURRENT_VERSION) showUpdateBanner(match[1]);
-            }).catch(() => {});
+
+
+    // ===== MODS: custom gun sounds =====
+    // Every sound ID the game uses for weapons (from the sound manifest)
+    const SOUND_REGISTRY = {
+        guns: {
+            gun_cluck9mm:   { label: 'Cluck 9mm',   fire: ['gun_cluck9mm_fire'], reload: ['gun_cluck9mm_insert_mag', 'gun_cluck9mm_remove_mag'] },
+            gun_eggk47:     { label: 'Eggk-47',     fire: ['gun_eggk47_fire', 'gun_eggk47_dry_fire'], reload: ['gun_eggk47_full_cycle', 'gun_eggk47_insert_mag', 'gun_eggk47_remove_mag'] },
+            gun_dozenGauge: { label: 'Dozen Gauge', fire: ['gun_dozenGauge_fire'], reload: ['gun_dozenGauge_close', 'gun_dozenGauge_load', 'gun_dozenGauge_open'] },
+            gun_csg1:       { label: 'CSG-1',       fire: ['gun_csg1_fire'], reload: ['gun_csg1_pull_action', 'gun_csg1_release_action'] },
+            gun_rpegg:      { label: 'RPEGG',       fire: ['gun_rpegg_rocket_fly', 'gun_rpegg_rocket_hit'], reload: ['gun_rpegg_load'] },
+            gun_smg:        { label: 'SMG',         fire: ['gun_smg_fire'], reload: ['gun_smg_cycle'] },
+            gun_m24:        { label: 'M24',         fire: ['gun_m24_fire'], reload: ['gun_m24_bolt_close', 'gun_m24_bolt_open'] },
+        },
+        other: ['ammo', 'pickup', 'grenade_pin', 'grenade_beep', 'grenade', 'weapon_swap'],
+    };
+    const ALL_SOUND_IDS = (() => {
+        const out = [];
+        for (const g of Object.values(SOUND_REGISTRY.guns)) out.push(...g.fire, ...g.reload);
+        out.push(...SOUND_REGISTRY.other);
+        return [...new Set(out)];
+    })();
+
+    const MODS_KEY = 'chwSoundMods_v1';
+    const sndMods = (() => {
+        try {
+            const m = JSON.parse(localStorage.getItem(MODS_KEY));
+            if (m && typeof m === 'object') {
+                return { enabled: m.enabled !== false, vol: typeof m.vol === 'number' ? m.vol : 0.7,
+                         map: (m.map && typeof m.map === 'object') ? m.map : {} };
+            }
+        } catch (e) {}
+        return { enabled: true, vol: 0.7, map: {} };
+    })();
+    function saveSndMods() {
+        try { localStorage.setItem(MODS_KEY, JSON.stringify(sndMods)); return true; } catch (e) { return false; }
     }
 
-    function showUpdateBanner(latest) {
-        if (document.getElementById('chw-update-banner')) return;
-        const banner = document.createElement('div');
-        banner.id = 'chw-update-banner';
-        banner.style.cssText = 'position:fixed;bottom:16px;left:10px;z-index:2147483647;background:#1b1b1b;color:#4a9eff;border:1px solid #333;border-top:2px solid #4a9eff;padding:5px 12px;font:700 10px Segoe UI,sans-serif;cursor:pointer;letter-spacing:0.5px;text-transform:uppercase;box-shadow:0 4px 12px rgba(0,0,0,0.6);transform:scale(0.72);transform-origin:bottom left';
-        banner.textContent = '⬆ Update v' + latest + ' available';
-        banner.onclick = () => window.open('https://github.com/scriptXxxx814/auto-chicken-N-winner', '_blank');
-        document.body.appendChild(banner);
+    const fileAudio = {};   // sound id -> Audio element built from the uploaded file
+    function audioFor(id) {
+        const m = sndMods.map[id];
+        if (!m || m.type !== 'file' || !m.data) return null;
+        if (!fileAudio[id]) { const a = new Audio(m.data); a.preload = 'auto'; fileAudio[id] = a; }
+        return fileAudio[id];
     }
 
-    setTimeout(checkForUpdate, 3000);
-    setInterval(checkForUpdate, 600000);
+    // Wrap the game's sound player. Unmapped sounds go straight to the original.
+    let lastSound = '';
+    function hookBAWK() {
+        const B = window.BAWK;
+        if (!B || typeof B.play !== 'function') return false;
+        if (B.__chwHooked) return true;
+        const orig = B.play;
+        B.play = function (name) {
+            try {
+                const key = String(name);
+                if (key !== lastSound) {
+                    lastSound = key;
+                    const el = document.getElementById('chw-lastsound');
+                    if (el) el.textContent = key;
+                }
+                if (sndMods.enabled) {
+                    const m = sndMods.map[key];
+                    if (m && m.type === 'remap' && m.to) {
+                        const args = Array.from(arguments);
+                        args[0] = m.to;
+                        return orig.apply(this, args);
+                    }
+                    if (m && m.type === 'file') {
+                        const a = audioFor(key);
+                        if (a) {
+                            const c = a.cloneNode(true);
+                            c.volume = Math.min(1, Math.max(0, sndMods.vol));
+                            const p = c.play();
+                            if (p && p.catch) p.catch(() => {});
+                            return;
+                        }
+                    }
+                }
+            } catch (e) {}
+            return orig.apply(this, arguments);
+        };
+        B.__chwHooked = true;
+        return true;
+    }
+    const hookTimer = setInterval(() => { if (hookBAWK()) clearInterval(hookTimer); }, 500);
+
+    // The Mods tab
+    function buildModsPane() {
+        const pane = document.createElement('div');
+        pane.style.display = 'none';
+        const head = (txt) => { const h = document.createElement('div'); h.className = 'mh-section-head'; h.textContent = txt; return h; };
+        const mkRow = (labelTxt) => {
+            const row = document.createElement('div'); row.className = 'mh-row';
+            const lab = document.createElement('span'); lab.className = 'mh-row-label'; lab.textContent = labelTxt;
+            row.appendChild(lab);
+            return { row, lab };
+        };
+        const selStyle = 'background:#111;color:#ddd;border:1px solid #444;border-radius:2px;font-size:9px;font-family:Segoe UI,sans-serif;padding:2px 3px;cursor:pointer;outline:none;max-width:104px;';
+
+        pane.appendChild(head('— Sound Mods'));
+
+        // Enable
+        const en = mkRow('Custom gun sounds');
+        en.row.style.cursor = 'pointer';
+        const enCheck = document.createElement('div');
+        enCheck.className = 'mh-check' + (sndMods.enabled ? ' on' : '');
+        en.row.appendChild(enCheck);
+        en.row.onclick = () => { sndMods.enabled = !sndMods.enabled; enCheck.className = 'mh-check' + (sndMods.enabled ? ' on' : ''); saveSndMods(); };
+        pane.appendChild(en.row);
+
+        // Volume for uploaded files
+        const vol = mkRow('File volume');
+        const volIn = document.createElement('input');
+        volIn.type = 'range'; volIn.min = '0'; volIn.max = '100'; volIn.value = String(Math.round(sndMods.vol * 100));
+        volIn.style.cssText = 'width:90px;cursor:pointer;';
+        volIn.oninput = () => { sndMods.vol = volIn.value / 100; };
+        volIn.onchange = () => saveSndMods();
+        vol.row.appendChild(volIn);
+        pane.appendChild(vol.row);
+
+        // What the game just played (shows whether the hook sees gun sounds)
+        const last = mkRow('Last sound heard');
+        const lastVal = document.createElement('span');
+        lastVal.className = 'mh-row-val'; lastVal.id = 'chw-lastsound';
+        lastVal.style.cssText = 'max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        lastVal.textContent = lastSound || '—';
+        last.row.appendChild(lastVal);
+        pane.appendChild(last.row);
+
+        const note = document.createElement('div');
+        note.className = 'mh-row';
+        note.innerHTML = '<span class="mh-hint" style="text-transform:none;line-height:1.4">Fire a gun in a match. If "Last sound heard" changes, swapping works for it.</span>';
+        pane.appendChild(note);
+
+        const scroll = document.createElement('div');
+        scroll.className = 'mh-log-scroll';
+        scroll.style.maxHeight = '300px';
+        pane.appendChild(scroll);
+
+        const fileIn = document.createElement('input');
+        fileIn.type = 'file'; fileIn.accept = 'audio/*'; fileIn.style.display = 'none';
+        pane.appendChild(fileIn);
+        let fileTarget = null;
+
+        const foot = document.createElement('div');
+        foot.className = 'mh-footer';
+        foot.innerHTML = '<button class="mh-btn" id="chw-snd-reset">Reset All</button><span class="mh-hint" id="chw-snd-count"></span>';
+        pane.appendChild(foot);
+
+        const syncs = [];
+        const refreshCount = () => {
+            const n = Object.keys(sndMods.map).length;
+            const c = foot.querySelector('#chw-snd-count');
+            if (c) c.textContent = n + ' swapped';
+        };
+        const commit = () => { const ok = saveSndMods(); refreshCount(); return ok; };
+
+        const soundRow = (id, labelTxt) => {
+            const r = mkRow(labelTxt);
+            r.lab.title = id;
+            r.lab.style.cssText = 'max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;';
+            const right = document.createElement('div');
+            right.style.cssText = 'display:flex;align-items:center;gap:4px;';
+            const sel = document.createElement('select');
+            sel.style.cssText = selStyle;
+            const mk = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); return o; };
+            mk('', 'Default');
+            ALL_SOUND_IDS.filter(x => x !== id).forEach(x => mk(x, x));
+            const fileOpt = mk('__file', 'Custom file…');
+            const sync = () => {
+                const m = sndMods.map[id];
+                sel.value = !m ? '' : (m.type === 'remap' ? m.to : '__file');
+                fileOpt.textContent = (m && m.type === 'file') ? ('File: ' + String(m.name || 'custom').slice(0, 16)) : 'Custom file…';
+            };
+            syncs.push(sync);
+            sel.onchange = () => {
+                const v = sel.value;
+                if (v === '') { delete sndMods.map[id]; delete fileAudio[id]; commit(); sync(); }
+                else if (v === '__file') { fileTarget = { id, sync }; fileIn.value = ''; fileIn.click(); }
+                else { sndMods.map[id] = { type: 'remap', to: v }; delete fileAudio[id]; commit(); }
+            };
+            const play = document.createElement('button');
+            play.className = 'mh-btn'; play.textContent = '▶'; play.style.padding = '2px 6px';
+            play.title = 'Play this sound through the game';
+            play.onclick = (e) => {
+                e.stopPropagation();
+                const B = window.BAWK;
+                if (B && typeof B.play === 'function') B.play(id); else toast('Game sound system not ready yet');
+            };
+            right.appendChild(sel);
+            right.appendChild(play);
+            r.row.appendChild(right);
+            sync();
+            return r.row;
+        };
+
+        for (const g of Object.values(SOUND_REGISTRY.guns)) {
+            scroll.appendChild(head('— ' + g.label));
+            for (const cat of ['fire', 'reload']) {
+                for (const id of g[cat]) {
+                    const nm = id.replace(/^gun_[^_]+_/, '').replace(/_/g, ' ');
+                    scroll.appendChild(soundRow(id, nm === cat ? cat : cat + ' · ' + nm));
+                }
+            }
+        }
+        scroll.appendChild(head('— Pickup / Grenade / Swap'));
+        for (const id of SOUND_REGISTRY.other) scroll.appendChild(soundRow(id, id.replace(/_/g, ' ')));
+
+        fileIn.addEventListener('cancel', () => { if (fileTarget) { fileTarget.sync(); fileTarget = null; } });
+        fileIn.onchange = () => {
+            const t = fileTarget; fileTarget = null;
+            if (!t) return;
+            const f = fileIn.files && fileIn.files[0];
+            if (!f) { t.sync(); return; }
+            if (f.size > 1024 * 1024) { toast('Sound file too big (max 1 MB)'); t.sync(); return; }
+            const fr = new FileReader();
+            fr.onload = () => {
+                sndMods.map[t.id] = { type: 'file', data: String(fr.result), name: f.name };
+                delete fileAudio[t.id];
+                if (!commit()) { delete sndMods.map[t.id]; refreshCount(); toast('Could not save the sound (browser storage full)'); }
+                t.sync();
+            };
+            fr.onerror = () => { toast('Could not read that file'); t.sync(); };
+            fr.readAsDataURL(f);
+        };
+
+        foot.querySelector('#chw-snd-reset').onclick = () => {
+            sndMods.map = {};
+            for (const k of Object.keys(fileAudio)) delete fileAudio[k];
+            commit();
+            syncs.forEach(fn => fn());
+        };
+        refreshCount();
+        return pane;
+    }
 
     // ===== INIT =====
     const initInterval = setInterval(() => {
@@ -998,8 +1405,7 @@
         buildMenu();
         renderMenu();
         renderLog();
-        menuVisible = true;
-        if (menu) menu.style.display = 'block';
+        setMenuVisible(true);
     }, 100);
 
 })();
@@ -1047,101 +1453,83 @@
 
   let running=false, wanted=true, dead=false;
 
-  // Game patches removed for SFC anti-cheat safety
+  // ---- Game patches (required for window.players and match tracking) ----
+  const replaceAll2=String.prototype.replaceAll;
+  const PATCHES2=[
+    ["players",src=>{
+      if(src.includes("window.players="))return true;
+      const k=src.indexOf("[this.playerIdx]");let j=k;
+      while(j>0&&/[\w$]/.test(src[j-1]))j--;
+      if(k<1||j===k)return null;
+      const name=src.slice(j,k);
+      return replaceAll2.call(src,name+"=[]",()=>name+"=[],window.players="+name);
+    }],
+    ["my-player-idx",src=>{
+      if(src.includes("window.myPlayerIdx="))return true;
+      const m=/gameJoined_ received"\),(\w+)=\w+\.unPackInt8U\(\)/.exec(src)||/([A-Z]{2})=[A-Za-z$_]+\.unPackInt8U\(\)/.exec(src);
+      return m?replaceAll2.call(src,m[0],()=>m[0]+",window.myPlayerIdx="+m[1]):null;
+    }],
+    ["trade-kills",src=>{
+      if(src.includes("__ssbSkippedKills"))return true;
+      const at=src.indexOf(".isDead()||(");if(at<0||src.indexOf(".isDead()||(",at+1)>=0)return null;
+      let j=at;while(j>0&&/[\w$]/.test(src[j-1]))j--;
+      const k=src.slice(j,at);
+      if(!k||src[j-1]==="."||!src.startsWith(k+".scoreKill()",at+12))return null;
+      const rx=n=>n.replace(/\$/g,"\\$");
+      const v=new RegExp("[^\\w$]"+rx(k)+"&&([\\w$]+)&&[\\w$]+\\("+rx(k)+",\\1\\)").exec(src.slice(at,at+4000));
+      if(!v||!new RegExp("[^\\w$]"+rx(v[1])+"\\.die\\(\\)").test(src.slice(Math.max(0,j-2000),j)))return null;
+      return src.slice(0,j)+"("+k+".isDead()&&"+v[1]+"&&"+k+"!=="+v[1]+"&&("+k+".__ssbSkippedKills=("+k+".__ssbSkippedKills|0)+1),"+src.slice(j,at+9)+")"+src.slice(at+9);
+    }],
+  ];
   let patchReport=null;
-
-  // ---- WebSocket spy to detect match data ----
-  (() => {
-    const OrigWS = window.WebSocket;
-    if (typeof OrigWS !== 'function') return;
-    try {
-      window.WebSocket = new Proxy(OrigWS, {
-        construct(target, args, newTarget) {
-          const ws = Reflect.construct(target, args, newTarget);
-          try { noteSocket(args[0]); } catch(e) {}
-          const origOnMsg = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
-          ws.addEventListener('message', (evt) => {
-            try {
-              // When we get binary data, we're in a match
-              if (evt.data instanceof ArrayBuffer || evt.data instanceof Blob) {
-                if (!st.matchStartMs && net.code) {
-                  st.matchStartMs = Date.now();
-                  st.inMatch = true;
-                  st.gameCode = net.code;
-                  st.map = mapName() || '';
-                  st.server = serverRegion() || '';
-                  st.mode = modeNow() || 'ffa';
-                }
-              }
-            } catch(e) {}
-          });
-          return ws;
-        }
-      });
-    } catch(e) { warn('WS spy', e); }
+  (()=>{
+    const nodeText=Object.getOwnPropertyDescriptor(Node.prototype,"textContent");
+    const originals=new WeakMap();
+    const nativeAppend=HTMLElement.prototype.appendChild;
+    HTMLElement.prototype.appendChild=function(node){
+      if(node&&node.tagName==="SCRIPT"&&!node.src&&!originals.has(node)&&!(window.SSB_VERSION||window.__ssbSettings||window.__ssbOpenHistory)){
+        try{patch2(node);}catch(e){warn("Patching the game failed",e);}
+      }
+      return nativeAppend.call(this,node);
+    };
+    function patch2(node){
+      const src=nodeText.get.call(node);
+      if(!src||src.length<100000||!src.startsWith("(()=>{"))return;
+      const t0=performance.now(),applied=[],there=[],missed=[];
+      let out=src;
+      for(const[name,fn]of PATCHES2){
+        let r=null;try{r=fn(out);}catch(e){warn("Patch "+name,e);}
+        if(r===true)there.push(name);
+        else if(typeof r==="string"&&r!==out){out=r;applied.push(name);}
+        else missed.push(name);
+      }
+      originals.set(node,src);
+      if(out!==src)nodeText.set.call(node,out);
+      patchReport={applied,there,missed,ms:+(performance.now()-t0).toFixed(1)};
+      console.log(TAG+" Patches: "+(applied.length?applied.join(", "):"none"));
+    }
+    const scriptText=Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype,"textContent")||nodeText;
+    Object.defineProperty(HTMLScriptElement.prototype,"textContent",{
+      get(){const o=originals.get(this);return o!==undefined?o:scriptText.get.call(this);},
+      set:scriptText.set,configurable:true,enumerable:true,
+    });
   })();
 
   // ---- Tracking ----
   const nullMap=()=>Object.create(null);
   const st={matchStartMs:0,matchEndMs:0,inMatch:false,hadLock:false,gameCode:"",server:"",map:"",mode:"",byName:nullMap(),_snapMap:nullMap(),snapshot:[],everSeenTeams:false,kotcScore:{1:0,2:0}};
   const net={code:"",region:""};
-  (() => {
-    const Native=window.WebSocket; if(typeof Native!=="function") return;
-    try { window.WebSocket=new Proxy(Native,{construct(t,a,n){try{noteSocket(a[0]);}catch(e){warn("Reading the match address",e);}return Reflect.construct(t,a,n);}}); } catch(e) { warn("Watching the game's connection",e); }
+  (()=>{
+    const Native=window.WebSocket;if(typeof Native!=="function")return;
+    try{window.WebSocket=new Proxy(Native,{construct(t,a,n){try{noteSocket(a[0]);}catch(e){warn("Reading the match address",e);}return Reflect.construct(t,a,n);}});}catch(e){warn("Watching the game's connection",e);}
   })();
-  function noteSocket(url) {
+  function noteSocket(url){
     const u=new URL(String(url),location.href),m=/\/game\/([^/?#]+)/.exec(u.pathname||"");
-    if(!m) return;
-    if(m[1]!==net.code&&!document.pointerLockElement) st._readyForReset=true;
+    if(!m)return;
+    if(m[1]!==net.code&&!document.pointerLockElement)st._readyForReset=true;
     net.code=m[1];
     const host=u.hostname.toLowerCase();
     net.region=Object.keys(REGIONS).find(r=>host.includes(r))||"";
-  }
-
-  // Read players from DOM scoreboard (safe, no patches needed)
-  function getPlayersFromDOM() {
-    const players = [];
-    // Try scoreboard rows
-    const rows = document.querySelectorAll(
-      '.ss-scoreboard-row, .scoreboard-row, [class*="scoreRow"], [class*="score-row"], ' +
-      '#scoreboardBody tr, #scoreboard tr, .player-row'
-    );
-    rows.forEach((row, i) => {
-      const cells = row.querySelectorAll('td, [class*="cell"], span');
-      if (cells.length < 2) return;
-      const name = (cells[0] || cells[1])?.textContent?.trim();
-      if (!name) return;
-      const nums = Array.from(cells).map(c => parseInt(c.textContent) || 0).filter((n, i) => i > 0);
-      players.push({ name, kills: nums[0] || 0, deaths: nums[1] || 0, team: 0, isMe: false, _slot: i });
-    });
-    return players.length ? players : null;
-  }
-
-  function getPlayers() {
-    if (window.players && window.players.length) return window.players;
-    // Deep search vueApp for player arrays
-    try {
-      const a = window.vueApp;
-      if (a) {
-        const search = (obj, depth) => {
-          if (!obj || depth > 3 || typeof obj !== 'object') return null;
-          for (const key of Object.keys(obj)) {
-            try {
-              const val = obj[key];
-              if (Array.isArray(val) && val.length > 0 && val[0] && val[0].stats && typeof val[0].stats.kills === 'number') return val;
-              if (val && typeof val === 'object' && !Array.isArray(val)) {
-                const found = search(val, depth + 1);
-                if (found) return found;
-              }
-            } catch(e) {}
-          }
-          return null;
-        };
-        const found = search(a, 0);
-        if (found) return found;
-      }
-    } catch(e) {}
-    return null;
   }
   function mapName() {
     try { const data=vue(); for(const p of window.players||[]) { const i=p&&p.gameData&&p.gameData.mapIdx; if(typeof i==="number") { if(data.maps&&data.maps[i]&&data.maps[i].name) return data.maps[i].name; if(MAP_NAMES[i]) return MAP_NAMES[i]; } } } catch(e) { warn("Reading the map",e); }
@@ -1213,17 +1601,24 @@
   }
 
   const nameOf=(p,slot)=>p.name||p.safeName||p.lw||"Player "+slot;
-  function count(rec,c) {
+  const SKIPS="__ssbStatsSkipsCounted";
+  function count(rec,c){
     if(!c||!c.stats)return;
-    const u=0|c.stats.kills,f=0|c.stats.deaths,tk=0|c.totalKills;
+    const u=0|c.stats.kills,f=0|c.stats.deaths,tk=0|c.totalKills,sk=0|c.__ssbSkippedKills;
+    const fresh=c[SKIPS]===undefined;
+    let gd=u-rec._lastK;
+    if(fresh&&gd>0)gd=Math.max(0,gd-(rec._skL|0));
     let ud=rec._lastTK==null?0:tk-rec._lastTK;
     if(ud<0||ud>30)ud=0;
-    const gd=u-rec._lastK;
     const add=Math.max(gd>0?gd:0,ud);
     if(add>0)rec.kills+=add;else if(u<rec._lastK&&rec._q)rec.kills=u;
+    if(!fresh&&(u<rec._lastK||(c.team||0)!==(rec.team||0)))rec._skL=0;
     const died=f>rec._lastD;
-    if(died)rec.deaths+=f-rec._lastD;else if(f<rec._lastD&&rec._q)rec.deaths=f;
-    if(rec._q&&(add>0||died))rec._q=0;
+    if(died){rec.deaths+=f-rec._lastD;rec._skL=0;}else if(f<rec._lastD&&rec._q)rec.deaths=f;
+    const sd=sk-(0|c[SKIPS]);
+    if(sd>0){rec.kills+=sd;rec._skL=(rec._skL|0)+sd;}
+    c[SKIPS]=sk;
+    if(rec._q&&!fresh&&(add>0||sd>0||died))rec._q=0;
     rec._lastK=u;rec._lastD=f;rec._lastTK=tk;
   }
   function flush() { try{if(!st._seen||!st._seen.length)return;for(const[rec,c]of st._seen)count(rec,c);snap();}catch(e){warn("Counting",e);} }
@@ -1236,7 +1631,7 @@
     if(!running||document.hidden)return;
     const read=t=>{for(const id of t===1?["captureScoreBlue","teamScoreNum1"]:["captureScoreRed","teamScoreNum2"]){const n=document.getElementById(id);if(n){const v=parseInt((n.textContent||"").trim(),10);if(Number.isFinite(v))return v;}}return 0;};
     const blue=read(1),red=read(2);if(blue+red>0)st.kotcScore={1:blue,2:red};
-    const players=getPlayers(),locked=!!document.pointerLockElement,playing=inGame();
+    const players=window.players,locked=!!document.pointerLockElement,playing=inGame();
     const has=playing&&!!(players&&players.some(p=>p));
     if(has){st._lastEmptyN=st._emptyN||0;st._emptyN=0;}else st._emptyN=(st._emptyN||0)+1;
     if(st._prevHadPlayers&&!has){st._readyForReset=true;if(!playing&&st.matchStartMs){st.matchEndMs=Date.now();st.inMatch=false;st.hadLock=false;st._prevHadPlayers=false;flush();save(true);return;}}
@@ -1259,8 +1654,7 @@
     if(st.inMatch){const m=modeNow(),rank={king:3,ctf:2,team:1,ffa:0};if(m&&(rank[m]||0)>=(rank[st.mode]||0))st.mode=m;if(!st.map)st.map=mapName();if(!st.server)st.server=serverRegion();}
     if(!players||!playing)return;
     if(!st.map)st.map=mapName();if(!st.server)st.server=serverRegion();if(!st.byName)st.byName=nullMap();if(st._seedQ&&(locked||Date.now()-st._seedQ>6e4))st._seedQ=0;
-    const curPlayers=getPlayers()||[];
-    for(const[rec,c]of st._seen||[])if(!curPlayers.includes(c))count(rec,c);
+    for(const[rec,c]of st._seen||[])if(!players.includes(c))count(rec,c);
     const present=new Set(),rows=[];
     for(let l=0;l<players.length;l++){
       const c=players[l];if(!c||!c.stats)continue;
@@ -1302,7 +1696,7 @@
   function when2(ms){if(!ms)return"-";const s=new Date(ms),p=n=>String(n).padStart(2,"0"),t=p(s.getHours())+":"+p(s.getMinutes());return["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][s.getMonth()]+" "+s.getDate()+" · "+t;}
   const liveMe2=()=>(st.snapshot||[]).find(p=>p&&p.isMe)||{kills:0,deaths:0};
   const liveDur2=()=>fmtSecs2(Math.floor(((st.matchEndMs||Date.now())-st.matchStartMs)/1000));
-  function isLive2(){const p=getPlayers();return!!st.matchStartMs&&!st._readyForReset&&inGame()&&!!(p&&p.some&&p.some(x=>x));}
+  function isLive2(){const p=window.players;return!!st.matchStartMs&&!st._readyForReset&&inGame()&&!!(p&&p.some&&p.some(x=>x));}
 
   function teamRows2(players){return players.sort((a,b)=>(+b.kills||0)-(+a.kills||0)||(+a.deaths||0)-(+b.deaths||0)).map((p,i)=>`<tr${p.isMe?' style="background:rgba(255,255,255,0.15)"':''}><td>${i+1}</td><td style="text-align:left;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name||"Player")}</td><td>${+p.kills||0}</td><td>${+p.deaths||0}</td><td>${kdr2(p.kills,p.deaths)}</td></tr>`).join("");}
 
