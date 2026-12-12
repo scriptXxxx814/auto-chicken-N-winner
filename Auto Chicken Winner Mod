@@ -103,6 +103,7 @@
             menu.classList.remove('chw-closing');
             menu.classList.add('chw-opening');
         } else {
+            ddClose();
             menu.classList.remove('chw-opening');
             menu.classList.add('chw-closing');
             setTimeout(() => { if (!menuVisible && menu) menu.style.display = 'none'; }, 180);
@@ -141,7 +142,7 @@
             rowHover:  '#222',
             rowBorder: '#1e1e1e',
             checkBg:   '#1b1b1b',
-            shadow:    '4px 4px 0 #000, 0 0 0 1px #333',
+            shadow:    '0 12px 34px rgba(0,0,0,.55), 0 0 0 1px #333',
         },
         blue: {
             bg:        '#1a4a6b',
@@ -158,7 +159,7 @@
             rowHover:  '#1e5578',
             rowBorder: '#164a68',
             checkBg:   '#1a4a6b',
-            shadow:    '4px 4px 0 #000, 0 0 0 1px #2a7aaa',
+            shadow:    '0 12px 34px rgba(0,0,0,.55), 0 0 0 1px #2a7aaa',
         },
         shell: {
             bg:        '#5bbcdb',
@@ -175,7 +176,7 @@
             rowHover:  '#4aadce',
             rowBorder: '#3d9ec0',
             checkBg:   '#5bbcdb',
-            shadow:    '4px 4px 0 #000, 0 0 0 1px #2a9bcf',
+            shadow:    '0 12px 34px rgba(0,0,0,.55), 0 0 0 1px #2a9bcf',
         },
     };
 
@@ -201,7 +202,8 @@
             #chw-menu .mh-titlebar-ver { color:${t.textDim}!important; }
             #chw-menu .mh-tabs { background:${t.bg3}!important; border-color:${t.border}!important; }
             #chw-menu .mh-tab { color:${t.textDim}!important; }
-            #chw-menu .mh-tab.active { color:${t.text}!important; border-bottom-color:${t.accent}!important; }
+            #chw-menu .mh-tab.active { color:${t.text}!important; background:${t.accent}33!important; }
+            #chw-menu .chw-ddbtn { background:${t.bg3}!important; color:${t.text}!important; border-color:${t.border2}!important; }
             #chw-menu .mh-tab:hover:not(.active) { color:${t.textSub}!important; }
             #chw-menu .mh-section-head { background:${t.bg2}!important; border-color:${t.border}!important; color:${t.accent}!important; }
             #chw-menu .mh-section-head span { color:${t.textDim}!important; }
@@ -366,6 +368,26 @@
             transition:width 1s linear;
             box-shadow:0 0 6px rgba(74,158,255,0.5);
         }
+        /* ---- rounded look ---- */
+        #chw-menu { border-radius:16px; }
+        #chw-menu .mh-titlebar { border-radius:16px 16px 0 0; padding:7px 12px; }
+        #chw-menu .mh-titlebar-btn { width:12px; height:12px; }
+        #chw-menu .mh-tabs { padding:5px 6px; gap:4px; border-bottom:none !important; }
+        #chw-menu .mh-tab { border-radius:10px; border-bottom:none !important; padding:6px 0; }
+        #chw-menu .mh-tab.active { border-bottom:none !important; background:rgba(74,158,255,0.2); }
+        #chw-menu .mh-section-head { margin:6px 8px 3px; padding:5px 10px; border-radius:10px; border:none !important; }
+        #chw-menu .mh-row { margin:1px 6px; padding:5px 9px; border-radius:10px; border-bottom:none !important; }
+        #chw-menu .mh-check { border-radius:6px; }
+        #chw-menu .mh-btn { border-radius:10px; padding:4px 10px; }
+        #chw-menu .mh-footer { margin:6px 8px 8px; padding:5px 8px; border-radius:12px; border:none !important; }
+        #chw-menu .mh-log-scroll { border-radius:12px; }
+        #chw-menu .mh-log-row { margin:1px 6px; border-radius:9px; border-bottom:none !important; }
+        #chw-menu .mh-countdown-wrap { margin:4px 8px 0; border-radius:12px 12px 0 0; }
+        #chw-menu .mh-countdown-bar-wrap { margin:0 8px 6px; border-radius:0 0 12px 12px; overflow:hidden; }
+        #chw-menu .mh-countdown-bar { border-radius:3px; }
+        #chw-menu select, #chw-menu input[type=text] { border-radius:10px !important; }
+        #chw-menu .chw-ddbtn { max-width:112px; padding:3px 9px; border-radius:10px; border:1px solid #444; background:#111; color:#ddd; font:600 9px 'Segoe UI',sans-serif; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; transition:filter .12s; }
+        #chw-menu .chw-ddbtn:hover { filter:brightness(1.25); }
     `;
     document.head.appendChild(mhStyle);
 
@@ -414,6 +436,7 @@
         menu.appendChild(tabs);
 
         const showTab = (name) => {
+            ddClose();
             const map = { stats:[tabStats,paneStats], log:[tabLog,paneLog], tiers:[tabTiers,paneTiers], mods:[tabMods,paneMods] };
             for (const k in map) {
                 const on = k === name;
@@ -500,7 +523,7 @@
         themeLabel.textContent = 'Theme';
 
         const themeSelect = document.createElement('select');
-        themeSelect.style.cssText = 'background:#111;color:#ddd;border:1px solid #444;border-radius:2px;font-size:10px;font-family:Segoe UI,sans-serif;padding:2px 4px;cursor:pointer;outline:none;';
+        themeSelect.style.cssText = 'background:#111;color:#ddd;border:1px solid #444;border-radius:10px;font-size:10px;font-family:Segoe UI,sans-serif;padding:3px 7px;cursor:pointer;outline:none;';
         [['dark','Dark'],['blue','Blue'],['shell','Shell']].forEach(([val, lbl]) => {
             const opt = document.createElement('option');
             opt.value = val;
@@ -903,7 +926,7 @@
         }
         .chw-toast {
             position:fixed; top:24px; left:50%; z-index:2147483647;
-            padding:7px 18px; border-radius:3px;
+            padding:8px 20px; border-radius:12px;
             background:#0d1b2a; color:#fff;
             border:1px solid #333; border-top:2px solid #4a9eff;
             font:700 12px 'Segoe UI',sans-serif; white-space:nowrap;
@@ -1164,14 +1187,14 @@
 
 
     // ===== MODS: custom gun sounds =====
-    // Every sound ID the game uses for weapons (from the sound manifest)
+    // Sound IDs the game uses for weapons (from the game's sound sprite map)
     const SOUND_REGISTRY = {
         guns: {
             gun_cluck9mm:   { label: 'Cluck 9mm',   fire: ['gun_cluck9mm_fire'], reload: ['gun_cluck9mm_insert_mag', 'gun_cluck9mm_remove_mag'] },
             gun_eggk47:     { label: 'Eggk-47',     fire: ['gun_eggk47_fire', 'gun_eggk47_dry_fire'], reload: ['gun_eggk47_full_cycle', 'gun_eggk47_insert_mag', 'gun_eggk47_remove_mag'] },
             gun_dozenGauge: { label: 'Dozen Gauge', fire: ['gun_dozenGauge_fire'], reload: ['gun_dozenGauge_close', 'gun_dozenGauge_load', 'gun_dozenGauge_open'] },
             gun_csg1:       { label: 'CSG-1',       fire: ['gun_csg1_fire'], reload: ['gun_csg1_pull_action', 'gun_csg1_release_action'] },
-            gun_rpegg:      { label: 'RPEGG',       fire: ['gun_rpegg_rocket_fly', 'gun_rpegg_rocket_hit'], reload: ['gun_rpegg_load'] },
+            gun_rpegg:      { label: 'RPEGG',       fire: ['gun_rpegg_rocket_fly', 'gun_rpegg_rocket_hit', 'gun_rpegg_deny_fire'], reload: ['gun_rpegg_load'] },
             gun_smg:        { label: 'SMG',         fire: ['gun_smg_fire'], reload: ['gun_smg_cycle'] },
             gun_m24:        { label: 'M24',         fire: ['gun_m24_fire'], reload: ['gun_m24_bolt_close', 'gun_m24_bolt_open'] },
         },
@@ -1183,18 +1206,27 @@
         out.push(...SOUND_REGISTRY.other);
         return [...new Set(out)];
     })();
+    const KNOWN_IDS = new Set(ALL_SOUND_IDS);
 
     const MODS_KEY = 'chwSoundMods_v1';
+    const FOUND_MAX = 80;
     const sndMods = (() => {
         try {
             const m = JSON.parse(localStorage.getItem(MODS_KEY));
             if (m && typeof m === 'object') {
-                return { enabled: m.enabled !== false, vol: typeof m.vol === 'number' ? m.vol : 0.7,
-                         map: (m.map && typeof m.map === 'object') ? m.map : {} };
+                return {
+                    enabled: m.enabled !== false,
+                    discover: m.discover !== false,
+                    scope: m.scope === 'all' ? 'all' : 'me',     // 'me' = only sounds the game plays for your own player
+                    vol: typeof m.vol === 'number' ? m.vol : 0.7,
+                    map: (m.map && typeof m.map === 'object') ? Object.fromEntries(Object.entries(m.map).filter(([k]) => !/_Legacy_fire$/.test(k))) : {},
+                    found: Array.isArray(m.found) ? m.found.filter(x => typeof x === 'string').slice(0, FOUND_MAX) : [],
+                };
             }
         } catch (e) {}
-        return { enabled: true, vol: 0.7, map: {} };
+        return { enabled: true, discover: true, scope: 'me', vol: 0.7, map: {}, found: [] };
     })();
+    try { localStorage.removeItem('chwLegacyModels'); localStorage.removeItem('chwLegacySfx'); } catch (e) {}   // Legacy Mode was removed
     function saveSndMods() {
         try { localStorage.setItem(MODS_KEY, JSON.stringify(sndMods)); return true; } catch (e) { return false; }
     }
@@ -1207,8 +1239,102 @@
         return fileAudio[id];
     }
 
+    // ---- Whose sound is it? ----
+    // The game plays your sounds and everyone else's through the same call. Sounds for another player carry an
+    // object (their mesh/position) as an extra argument; this checks whether that object belongs to your own
+    // player (via window.players / window.myPlayerIdx) or to somebody else. A call with no object is yours.
+    // Anything it cannot tell is treated as "not yours", so a swap never leaks onto other players.
+    const OWN_SKIP_KEYS = new Set(['scene', '_scene', 'engine', '_engine', 'game', 'world', 'parent', '_parentNode', '_parent', '_children']);
+    function reach(root, target, budget, maxDepth) {
+        if (!root || typeof root !== 'object') return false;
+        if (root === target) return true;
+        const seen = new WeakSet([root]);
+        const q = [root], depth = [0];
+        for (let qi = 0; qi < q.length && qi < budget; qi++) {
+            const o = q[qi], d = depth[qi];
+            if (d >= maxDepth) continue;
+            let keys;
+            try { keys = Object.keys(o); } catch (e) { continue; }
+            if (Array.isArray(o) && o.length > 200) continue;
+            for (const k of keys) {
+                if (OWN_SKIP_KEYS.has(k)) continue;
+                let desc;
+                try { desc = Object.getOwnPropertyDescriptor(o, k); } catch (e) { continue; }
+                if (!desc || !('value' in desc)) continue;      // never run getters
+                const v = desc.value;
+                if (!v || typeof v !== 'object') continue;
+                if (v === target) return true;
+                if (ArrayBuffer.isView(v) || v instanceof ArrayBuffer) continue;
+                if (typeof Node !== 'undefined' && v instanceof Node) continue;
+                if (!seen.has(v)) { seen.add(v); q.push(v); depth.push(d + 1); }
+            }
+        }
+        return false;
+    }
+    const ownCache = new WeakMap();
+    let lastDeepCheck = 0;
+    function classifyObj(o) {   // 'own' | 'other' | 'unknown'
+        const now = Date.now();
+        const hit = ownCache.get(o);
+        if (hit && now - hit.t < 3000) return hit.v;
+        if (now - lastDeepCheck < 150) return hit ? hit.v : 'unknown';   // keep the game smooth: one deep look per 150 ms
+        lastDeepCheck = now;
+        let v = 'unknown';
+        try {
+            const ps = window.players, idx = window.myPlayerIdx;
+            const me = ps && typeof idx === 'number' ? ps[idx] : null;
+            if (me) {
+                const mine = reach(me, o, 500, 4);
+                if (!mine) v = 'other';
+                else {
+                    let theirs = false;
+                    for (let i = 0, c = 0; i < ps.length && c < 8; i++) {
+                        if (i === idx || !ps[i]) continue;
+                        c++;
+                        if (reach(ps[i], o, 500, 4)) { theirs = true; break; }
+                    }
+                    v = theirs ? 'unknown' : 'own';
+                }
+            }
+        } catch (e) {}
+        ownCache.set(o, { v, t: now });
+        return v;
+    }
+    function callOwner(args) {   // 'own' | 'other' | 'unknown'
+        let sawObj = false, anyUnknown = false;
+        for (let i = 1; i < args.length; i++) {
+            const a = args[i];
+            if (a && typeof a === 'object') {
+                sawObj = true;
+                const c = classifyObj(a);
+                if (c === 'own') return 'own';
+                if (c === 'unknown') anyUnknown = true;
+            }
+        }
+        return !sawObj ? 'own' : (anyUnknown ? 'unknown' : 'other');
+    }
+
+    // Sounds the game plays that aren't in the list above (melee, Tri-Hard, premium weapons...) get added to a
+    // "Discovered" group the first time they are heard, so they can be swapped too.
+    let onDiscover = null, discoverSaveT = 0;
+    function noteHeard(key) {
+        if (!sndMods.discover || KNOWN_IDS.has(key)) return;
+        if (key.length > 60 || !/^[\w\-. ]+$/.test(key) || /^ui_/i.test(key)) return;
+        if (sndMods.found.includes(key) || sndMods.found.length >= FOUND_MAX) return;
+        sndMods.found.push(key);
+        clearTimeout(discoverSaveT);
+        discoverSaveT = setTimeout(saveSndMods, 1500);
+        if (onDiscover) { try { onDiscover(key); } catch (e) {} }
+    }
+
     // Wrap the game's sound player. Unmapped sounds go straight to the original.
     let lastSound = '';
+    function showLast(key, owner, args) {
+        const extra = Array.from(args).slice(1).map(a => a === null ? 'null' : (typeof a === 'object' ? 'obj' : typeof a)).join(',');
+        const tag = owner === 'own' ? 'you' : owner === 'other' ? 'lobby' : '?';
+        const el = document.getElementById('chw-lastsound');
+        if (el) { el.textContent = key + ' · ' + tag; el.title = key + ' | ' + tag + ' | extra args: ' + (extra || 'none'); }
+    }
     function hookBAWK() {
         const B = window.BAWK;
         if (!B || typeof B.play !== 'function') return false;
@@ -1217,26 +1343,28 @@
         B.play = function (name) {
             try {
                 const key = String(name);
-                if (key !== lastSound) {
-                    lastSound = key;
-                    const el = document.getElementById('chw-lastsound');
-                    if (el) el.textContent = key;
-                }
+                const args = arguments;
+                let owner = null;
+                const who = () => owner || (owner = callOwner(args));
+                if (key !== lastSound) { lastSound = key; showLast(key, who(), args); }
+                noteHeard(key);
                 if (sndMods.enabled) {
                     const m = sndMods.map[key];
-                    if (m && m.type === 'remap' && m.to) {
-                        const args = Array.from(arguments);
-                        args[0] = m.to;
-                        return orig.apply(this, args);
-                    }
-                    if (m && m.type === 'file') {
-                        const a = audioFor(key);
-                        if (a) {
-                            const c = a.cloneNode(true);
-                            c.volume = Math.min(1, Math.max(0, sndMods.vol));
-                            const p = c.play();
-                            if (p && p.catch) p.catch(() => {});
-                            return;
+                    if (m && (sndMods.scope === 'all' || who() === 'own')) {
+                        if (m.type === 'remap' && m.to) {
+                            const a2 = Array.from(args);
+                            a2[0] = m.to;
+                            return orig.apply(this, a2);
+                        }
+                        if (m.type === 'file') {
+                            const a = audioFor(key);
+                            if (a) {
+                                const c = a.cloneNode(true);
+                                c.volume = Math.min(1, Math.max(0, sndMods.vol));
+                                const p = c.play();
+                                if (p && p.catch) p.catch(() => {});
+                                return;
+                            }
                         }
                     }
                 }
@@ -1248,31 +1376,309 @@
     }
     const hookTimer = setInterval(() => { if (hookBAWK()) clearInterval(hookTimer); }, 500);
 
+    // Sorting for discovered sounds: weapon sounds group under their weapon, the rest by what they sound like.
+    function categorize(id) {
+        const m = /^gun_([A-Za-z0-9]+)_(.+)$/.exec(id);
+        if (m) return { group: 'Gun · ' + m[1], gunKey: ('gun_' + m[1]).toLowerCase(), label: m[2].replace(/_/g, ' ') };
+        const tokens = id.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+        const rules = [
+            ['Melee', ['melee', 'knife', 'shovel', 'sword', 'slash', 'swing', 'stab', 'whip', 'axe', 'hammer', 'katana', 'punch']],
+            ['Grenade', ['grenade', 'explo', 'blast', 'boom']],
+            ['Pickup / Ammo', ['ammo', 'pickup', 'collect', 'coin', 'loot']],
+            ['Movement', ['step', 'foot', 'jump', 'land', 'walk', 'run', 'slide', 'dash', 'swim', 'splash']],
+            ['Hits / Death', ['hit', 'hurt', 'damage', 'death', 'die', 'dead', 'kill', 'headshot', 'scream']],
+            ['Modes', ['spatula', 'capture', 'flag', 'king', 'score', 'coop', 'round', 'respawn']],
+        ];
+        for (const [group, words] of rules) {
+            if (tokens.some(t => words.some(w => t.startsWith(w)))) return { group, gunKey: '', label: id.replace(/_/g, ' ') };
+        }
+        return { group: 'Other', gunKey: '', label: id.replace(/_/g, ' ') };
+    }
+
+    // ---- Searchable dropdown: one shared popup with a search box, drawn on top of everything ----
+    let ddEl = null, ddBtn = null;
+    function ddOutside(e) {
+        if (!ddEl) return;
+        if (ddEl.contains(e.target) || (ddBtn && ddBtn.contains(e.target))) return;
+        ddClose();
+    }
+    function ddClose() {
+        if (ddEl) { ddEl.remove(); ddEl = null; }
+        ddBtn = null;
+        document.removeEventListener('mousedown', ddOutside, true);
+    }
+    function openDropdown(btn, getOptions, current, onPick) {
+        const same = ddBtn === btn;
+        ddClose();
+        if (same) return;                       // clicking the button again closes it
+        const t = (typeof THEMES !== 'undefined' && THEMES[currentTheme]) || { bg: '#1b1b1b', bg3: '#222', border2: '#333', text: '#e0e0e0', accent: '#4a9eff' };
+        const pop = document.createElement('div');
+        pop.id = 'chw-dd';
+        pop.style.cssText = 'position:fixed;z-index:2147483647;width:230px;box-sizing:border-box;padding:6px;border-radius:14px;' +
+            'transform:scale(0.72);transform-origin:top left;box-shadow:0 14px 36px rgba(0,0,0,.6);font:12px "Segoe UI",sans-serif;' +
+            'background:' + t.bg + ';border:1px solid ' + t.border2 + ';color:' + t.text + ';';
+        const search = document.createElement('input');
+        search.type = 'text'; search.placeholder = 'Search sounds…';
+        search.style.cssText = 'width:100%;box-sizing:border-box;margin:0 0 6px;padding:7px 10px;border-radius:10px;outline:none;font:inherit;' +
+            'border:1px solid ' + t.border2 + ';background:' + t.bg3 + ';color:' + t.text + ';';
+        const list = document.createElement('div');
+        list.style.cssText = 'max-height:220px;overflow-y:auto;border-radius:10px;';
+        pop.appendChild(search);
+        pop.appendChild(list);
+
+        let filtered = [], items = [], hi = 0;
+        const paint = () => items.forEach((d, i) => { d.style.background = i === hi ? t.accent + '33' : 'transparent'; });
+        const choose = (o) => { ddClose(); onPick(o.value); };
+        const render = () => {
+            const q = search.value.trim().toLowerCase();
+            list.textContent = '';
+            filtered = getOptions().filter(o => !q || o.label.toLowerCase().includes(q) || String(o.value).toLowerCase().includes(q));
+            items = [];
+            if (hi >= filtered.length) hi = Math.max(0, filtered.length - 1);
+            filtered.forEach((o, i) => {
+                const d = document.createElement('div');
+                d.textContent = o.label;
+                d.style.cssText = 'padding:6px 10px;border-radius:9px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' +
+                    (o.value === current ? 'font-weight:800;color:' + t.accent + ';' : '');
+                d.onmouseover = () => { hi = i; paint(); };
+                d.onclick = () => choose(o);
+                list.appendChild(d);
+                items.push(d);
+            });
+            if (!filtered.length) {
+                const n = document.createElement('div');
+                n.textContent = 'No sounds match';
+                n.style.cssText = 'padding:8px 10px;opacity:.7;';
+                list.appendChild(n);
+            }
+            paint();
+        };
+        const move = (dir) => {
+            if (!filtered.length) return;
+            hi = (hi + dir + filtered.length) % filtered.length;
+            paint();
+            const el2 = items[hi];
+            if (el2 && el2.scrollIntoView) el2.scrollIntoView({ block: 'nearest' });
+        };
+        search.addEventListener('input', () => { hi = 0; render(); });
+        search.addEventListener('keydown', (e) => {
+            e.stopPropagation();
+            if (e.key === 'ArrowDown') { e.preventDefault(); move(1); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
+            else if (e.key === 'Enter') { e.preventDefault(); if (filtered[hi]) choose(filtered[hi]); }
+            else if (e.key === 'Escape') { e.preventDefault(); ddClose(); }
+        });
+        search.addEventListener('keyup', (e) => e.stopPropagation());
+        search.addEventListener('keypress', (e) => e.stopPropagation());
+
+        document.body.appendChild(pop);
+        document.addEventListener('mousedown', ddOutside, true);
+        ddEl = pop; ddBtn = btn;
+        const vw = window.innerWidth || 1920, vh = window.innerHeight || 1080;
+        const r = btn.getBoundingClientRect();
+        pop.style.left = Math.max(4, Math.min(r.left, vw - 230 * 0.72 - 4)) + 'px';
+        render();
+        let top = r.bottom + 4;
+        const ph = pop.getBoundingClientRect().height || 0;
+        if (ph && top + ph > vh - 4) top = Math.max(4, r.top - ph - 4);   // not enough room below: open upwards
+        pop.style.top = top + 'px';
+        search.focus();
+    }
+
+    // ---- Round game UI: rounds the game's own buttons, dropdowns and boxes (plain CSS, switchable) ----
+    const ROUND_UI_KEY = 'chwRoundUI';
+    const ROUND_UI_CSS = `/* Round UI */
+.btn_dropdown,
+.btn_game_mode
+{ border-radius: var(--ss-space-md) !important; }
+
+.ss_keybind,
+.ss_section,
+.ss_select,
+.ss_field,
+.roundme_sm,
+.ss_button.pause-screen-ui,
+.ss_button.btn_vip,
+.house-ad-img,
+.splash_ad_image,
+.ss_button.btn_md,
+.ss_button_join,
+.playerSlot div,
+#goldChickenPopup img,
+.roundme_md { border-radius: var(--ss-space-lg) !important; }
+
+.ytube-item img { border-radius: calc(var(--ss-space-lg) * 0.7) !important; }
+
+.ss_button:not(.roundme_lg, .pause-screen-btn-spectate),
+.checkmark { border-radius: calc(var(--ss-space-lg) * 0.7); }
+
+#profileScreen .profile-page-content .display-grid.bg_blue3,
+.media-tab-container {
+	 border-top-left-radius: calc(var(--ss-space-lg) * 0.8);
+	 border-top-right-radius: calc(var(--ss-space-lg) * 0.8);
+}
+
+.stat.display-grid .ss_marginright_sm {
+	 border-top-right-radius: calc(var(--ss-space-lg) * 0.8);
+	 border-bottom-right-radius: calc(var(--ss-space-lg) * 0.8);
+}
+
+.stat.display-grid .roundme_sm_top-bottom_right {
+	border-top-left-radius: calc(var(--ss-space-lg) * 0.8);
+	border-bottom-left-radius: calc(var(--ss-space-lg) * 0.8);
+}
+
+#yTube-scroll, #news_scroll, #stream_scroll,
+.single-egg-store-item-is-item .display-grid {
+	border-bottom-left-radius: calc(var(--ss-space-lg)) !important;
+	border-bottom-right-radius: calc(var(--ss-space-lg)) !important;
+}
+
+.single-egg-store-item-is-bundle .single-egg-store-header {
+	border-top-right-radius: calc(var(--ss-space-lg) * 0.7);
+}
+
+.single-egg-store-header {
+	border-top-right-radius: var(--ss-space-md);
+	border-bottom-left-radius: var(--ss-space-lg);
+}
+
+.btn_vip {
+	padding-left: .2em;
+	padding-right: .2em;
+}
+
+.setting-div,
+#skyboxPreview,
+#scopePreview,
+#crosshairPreview,
+.table-div,
+.egg-color-select {
+	border-radius: var(--ss-space-lg) !important;
+}
+
+/* New UI */
+.player-challenges-container {
+	border-bottom-left-radius: calc(var(--ss-space-lg)   * 0.8) !important;
+	border-bottom-right-radius: calc(var(--ss-space-lg) * 0.8) !important;
+}
+
+.megamod-popup tbody tr:last-child td:first-child {
+	border-bottom-left-radius: var(--ss-space-lg) !important;
+}
+
+.megamod-popup tbody tr:last-child td:last-child {
+	border-bottom-right-radius: var(--ss-space-lg) !important;
+}
+
+.megamod-popup th:first-child {
+	border-top-left-radius: calc(var(--ss-space-lg) * 0.8) !important;
+}
+
+.megamod-popup th:last-child {
+	border-top-right-radius: calc(var(--ss-space-lg) * 0.8) !important;
+}
+
+#skyboxPreview img:nth-child(2) {
+	border-top-left-radius: var(--ss-space-lg) !important;
+	border-bottom-left-radius: var(--ss-space-lg) !important;
+}
+#skyboxPreview img:nth-child(5) {
+	border-top-right-radius: var(--ss-space-lg) !important;
+	border-bottom-right-radius: var(--ss-space-lg) !important;
+}
+#skyboxPreview img:nth-child(1) {
+	border-top-left-radius: var(--ss-space-lg) !important;
+	border-top-right-radius: var(--ss-space-lg) !important;
+}
+#skyboxPreview img:nth-child(6) {
+	border-bottom-left-radius: var(--ss-space-lg) !important;
+	border-bottom-right-radius: var(--ss-space-lg) !important;
+}
+
+#killTicker .weapon-icon {
+	border-radius: 50% !important;
+}
+`;
+    let roundUiOn = true;
+    try { roundUiOn = localStorage.getItem(ROUND_UI_KEY) !== 'false'; } catch (e) {}
+    function applyRoundUi(on) {
+        let st = document.getElementById('chw-round-ui');
+        if (!on) { if (st) st.remove(); return; }
+        if (st) return;
+        st = document.createElement('style');
+        st.id = 'chw-round-ui';
+        st.textContent = ROUND_UI_CSS;
+        try { (document.head || document.documentElement).appendChild(st); }
+        catch (e) { document.addEventListener('DOMContentLoaded', () => applyRoundUi(roundUiOn), { once: true }); }   // too early: retry once the page exists
+    }
+    applyRoundUi(roundUiOn);
+
     // The Mods tab
     function buildModsPane() {
         const pane = document.createElement('div');
         pane.style.display = 'none';
-        const head = (txt) => { const h = document.createElement('div'); h.className = 'mh-section-head'; h.textContent = txt; return h; };
+
+        // A section header that minimizes / expands its body
+        const collapsible = (txt, body, open) => {
+            const h = document.createElement('div');
+            h.className = 'mh-section-head';
+            h.style.cursor = 'pointer';
+            const t = document.createElement('span');
+            const arrow = document.createElement('span');
+            h.appendChild(t); h.appendChild(arrow);
+            h._open = open; h._force = false; h._hide = false;
+            h._apply = () => {
+                const shown = h._open || h._force;
+                body.style.display = (!h._hide && shown) ? 'block' : 'none';
+                arrow.textContent = shown ? '▾' : '▸';
+            };
+            h._retitle = (s) => { t.textContent = '— ' + s; };
+            h.onclick = () => { h._open = !h._open; h._apply(); };
+            h._retitle(txt); h._apply();
+            return h;
+        };
         const mkRow = (labelTxt) => {
             const row = document.createElement('div'); row.className = 'mh-row';
             const lab = document.createElement('span'); lab.className = 'mh-row-label'; lab.textContent = labelTxt;
             row.appendChild(lab);
             return { row, lab };
         };
+        const checkRow = (labelTxt, get, set) => {
+            const r = mkRow(labelTxt);
+            r.row.style.cursor = 'pointer';
+            const chk = document.createElement('div');
+            chk.className = 'mh-check' + (get() ? ' on' : '');
+            r.row.appendChild(chk);
+            r.row.onclick = () => { set(!get()); chk.className = 'mh-check' + (get() ? ' on' : ''); };
+            return r.row;
+        };
+        const noteRow = (txt) => {
+            const row = document.createElement('div'); row.className = 'mh-row';
+            const s = document.createElement('span'); s.className = 'mh-hint'; s.style.cssText = 'text-transform:none;line-height:1.4'; s.textContent = txt;
+            row.appendChild(s);
+            return row;
+        };
         const selStyle = 'background:#111;color:#ddd;border:1px solid #444;border-radius:2px;font-size:9px;font-family:Segoe UI,sans-serif;padding:2px 3px;cursor:pointer;outline:none;max-width:104px;';
 
-        pane.appendChild(head('— Sound Mods'));
+        // ---------- Sound Mods ----------
+        const soundBody = document.createElement('div');
+        pane.appendChild(collapsible('Sound Mods', soundBody, true));
+        pane.appendChild(soundBody);
 
-        // Enable
-        const en = mkRow('Custom gun sounds');
-        en.row.style.cursor = 'pointer';
-        const enCheck = document.createElement('div');
-        enCheck.className = 'mh-check' + (sndMods.enabled ? ' on' : '');
-        en.row.appendChild(enCheck);
-        en.row.onclick = () => { sndMods.enabled = !sndMods.enabled; enCheck.className = 'mh-check' + (sndMods.enabled ? ' on' : ''); saveSndMods(); };
-        pane.appendChild(en.row);
+        soundBody.appendChild(checkRow('Custom gun sounds', () => sndMods.enabled, (v) => { sndMods.enabled = v; saveSndMods(); }));
 
-        // Volume for uploaded files
+        const scopeRow = mkRow('Apply to');
+        const scopeSel = document.createElement('select');
+        scopeSel.style.cssText = selStyle;
+        [['me', 'Only me'], ['all', 'Everyone']].forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; scopeSel.appendChild(o); });
+        scopeSel.value = sndMods.scope;
+        scopeSel.onchange = () => { sndMods.scope = scopeSel.value === 'all' ? 'all' : 'me'; saveSndMods(); };
+        scopeRow.row.appendChild(scopeSel);
+        soundBody.appendChild(scopeRow.row);
+
+        soundBody.appendChild(checkRow('Find new sounds', () => sndMods.discover, (v) => { sndMods.discover = v; saveSndMods(); }));
+
         const vol = mkRow('File volume');
         const volIn = document.createElement('input');
         volIn.type = 'range'; volIn.min = '0'; volIn.max = '100'; volIn.value = String(Math.round(sndMods.vol * 100));
@@ -1280,95 +1686,193 @@
         volIn.oninput = () => { sndMods.vol = volIn.value / 100; };
         volIn.onchange = () => saveSndMods();
         vol.row.appendChild(volIn);
-        pane.appendChild(vol.row);
+        soundBody.appendChild(vol.row);
 
-        // What the game just played (shows whether the hook sees gun sounds)
         const last = mkRow('Last sound heard');
         const lastVal = document.createElement('span');
         lastVal.className = 'mh-row-val'; lastVal.id = 'chw-lastsound';
-        lastVal.style.cssText = 'max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        lastVal.style.cssText = 'max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
         lastVal.textContent = lastSound || '—';
         last.row.appendChild(lastVal);
-        pane.appendChild(last.row);
+        soundBody.appendChild(last.row);
+        soundBody.appendChild(noteRow('"you" means the game played it for your player, "lobby" for someone else. Only me changes only "you" sounds. Swing melee, fire Tri-Hard or any premium gun once and its sound is added under Discovered.'));
 
-        const note = document.createElement('div');
-        note.className = 'mh-row';
-        note.innerHTML = '<span class="mh-hint" style="text-transform:none;line-height:1.4">Fire a gun in a match. If "Last sound heard" changes, swapping works for it.</span>';
-        pane.appendChild(note);
+        const filterRow = document.createElement('div');
+        filterRow.className = 'mh-row';
+        const filterIn = document.createElement('input');
+        filterIn.type = 'text'; filterIn.placeholder = 'Search sounds…';
+        filterIn.style.cssText = 'width:100%;background:#111;color:#ddd;border:1px solid #444;border-radius:2px;font-size:10px;padding:3px 5px;outline:none;font-family:Segoe UI,sans-serif;';
+        filterRow.appendChild(filterIn);
+        soundBody.appendChild(filterRow);
 
         const scroll = document.createElement('div');
         scroll.className = 'mh-log-scroll';
         scroll.style.maxHeight = '300px';
-        pane.appendChild(scroll);
+        soundBody.appendChild(scroll);
+        scroll.addEventListener('scroll', () => ddClose());
 
         const fileIn = document.createElement('input');
         fileIn.type = 'file'; fileIn.accept = 'audio/*'; fileIn.style.display = 'none';
-        pane.appendChild(fileIn);
+        soundBody.appendChild(fileIn);
         let fileTarget = null;
 
         const foot = document.createElement('div');
         foot.className = 'mh-footer';
         foot.innerHTML = '<button class="mh-btn" id="chw-snd-reset">Reset All</button><span class="mh-hint" id="chw-snd-count"></span>';
-        pane.appendChild(foot);
+        soundBody.appendChild(foot);
 
         const syncs = [];
         const refreshCount = () => {
-            const n = Object.keys(sndMods.map).length;
             const c = foot.querySelector('#chw-snd-count');
-            if (c) c.textContent = n + ' swapped';
+            if (c) c.textContent = Object.keys(sndMods.map).length + ' swapped';
         };
         const commit = () => { const ok = saveSndMods(); refreshCount(); return ok; };
+        const knownList = () => ALL_SOUND_IDS.concat(sndMods.found);
 
         const soundRow = (id, labelTxt) => {
             const r = mkRow(labelTxt);
             r.lab.title = id;
-            r.lab.style.cssText = 'max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;';
+            r.lab.style.cssText = 'max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;';
             const right = document.createElement('div');
             right.style.cssText = 'display:flex;align-items:center;gap:4px;';
-            const sel = document.createElement('select');
-            sel.style.cssText = selStyle;
-            const mk = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); return o; };
-            mk('', 'Default');
-            ALL_SOUND_IDS.filter(x => x !== id).forEach(x => mk(x, x));
-            const fileOpt = mk('__file', 'Custom file…');
+            const btn = document.createElement('button');
+            btn.className = 'chw-ddbtn';
+            btn.title = 'Pick a replacement sound';
+            const current = () => { const m = sndMods.map[id]; return !m ? '' : (m.type === 'remap' ? m.to : '__file'); };
             const sync = () => {
                 const m = sndMods.map[id];
-                sel.value = !m ? '' : (m.type === 'remap' ? m.to : '__file');
-                fileOpt.textContent = (m && m.type === 'file') ? ('File: ' + String(m.name || 'custom').slice(0, 16)) : 'Custom file…';
+                btn.textContent = (!m ? 'Default' : (m.type === 'remap' ? m.to : 'File: ' + String(m.name || 'custom').slice(0, 14))) + ' ▾';
             };
-            syncs.push(sync);
-            sel.onchange = () => {
-                const v = sel.value;
+            const options = () => {
+                const m = sndMods.map[id];
+                const out = [{ value: '', label: 'Default' }];
+                knownList().filter(x => x !== id).forEach(x => out.push({ value: x, label: x }));
+                out.push({ value: '__file', label: (m && m.type === 'file') ? 'File: ' + String(m.name || 'custom').slice(0, 16) + ' (change)' : 'Custom file…' });
+                return out;
+            };
+            const pick = (v) => {
                 if (v === '') { delete sndMods.map[id]; delete fileAudio[id]; commit(); sync(); }
                 else if (v === '__file') { fileTarget = { id, sync }; fileIn.value = ''; fileIn.click(); }
-                else { sndMods.map[id] = { type: 'remap', to: v }; delete fileAudio[id]; commit(); }
+                else { sndMods.map[id] = { type: 'remap', to: v }; delete fileAudio[id]; commit(); sync(); }
             };
+            btn.onclick = (e) => { if (e && e.stopPropagation) e.stopPropagation(); openDropdown(btn, options, current(), pick); };
+            syncs.push(sync);
+            sync();
             const play = document.createElement('button');
-            play.className = 'mh-btn'; play.textContent = '▶'; play.style.padding = '2px 6px';
+            play.className = 'mh-btn'; play.textContent = '▶'; play.style.padding = '3px 8px';
             play.title = 'Play this sound through the game';
             play.onclick = (e) => {
                 e.stopPropagation();
                 const B = window.BAWK;
                 if (B && typeof B.play === 'function') B.play(id); else toast('Game sound system not ready yet');
             };
-            right.appendChild(sel);
+            right.appendChild(btn);
             right.appendChild(play);
             r.row.appendChild(right);
-            sync();
+            r.row._ctl = { pick, current, btn };
             return r.row;
         };
 
-        for (const g of Object.values(SOUND_REGISTRY.guns)) {
-            scroll.appendChild(head('— ' + g.label));
+        // Groups of sounds, each minimized by default, with a count in the title
+        const groups = [];
+        const makeGroup = (title, open) => {
+            const body = document.createElement('div');
+            const head = collapsible(title, body, open);
+            const g = { title, head, body, rows: [] };
+            groups.push(g);
+            return g;
+        };
+        const retitle = (g) => g.head._retitle(g.title + ' (' + g.rows.length + ')');
+        const addRow = (g, id, label, disc) => {
+            const row = soundRow(id, label);
+            const rec = { row, id, label, disc: !!disc };
+            const i = disc ? g.rows.findIndex(r => r.disc && r.label.localeCompare(label) > 0) : -1;
+            if (i >= 0) { g.body.insertBefore(row, g.rows[i].row); g.rows.splice(i, 0, rec); }
+            else { g.body.appendChild(row); g.rows.push(rec); }
+            retitle(g);
+            return rec;
+        };
+        const gunGroups = {};
+        for (const [key, gun] of Object.entries(SOUND_REGISTRY.guns)) {
+            const g = makeGroup(gun.label, false);
+            gunGroups[key.toLowerCase()] = g;
             for (const cat of ['fire', 'reload']) {
-                for (const id of g[cat]) {
+                for (const id of gun[cat]) {
                     const nm = id.replace(/^gun_[^_]+_/, '').replace(/_/g, ' ');
-                    scroll.appendChild(soundRow(id, nm === cat ? cat : cat + ' · ' + nm));
+                    addRow(g, id, nm === cat ? cat : cat + ' · ' + nm, false);
                 }
             }
+            scroll.appendChild(g.head); scroll.appendChild(g.body);
         }
-        scroll.appendChild(head('— Pickup / Grenade / Swap'));
-        for (const id of SOUND_REGISTRY.other) scroll.appendChild(soundRow(id, id.replace(/_/g, ' ')));
+        const otherG = makeGroup('Pickup / Grenade / Swap', false);
+        SOUND_REGISTRY.other.forEach(id => addRow(otherG, id, id.replace(/_/g, ' '), false));
+        scroll.appendChild(otherG.head); scroll.appendChild(otherG.body);
+
+        // Discovered sounds, sorted into groups (A-Z) and rows (A-Z)
+        const discBody = document.createElement('div');
+        const discHint = noteRow('Nothing yet. Play a match and use those weapons.');
+        discBody.appendChild(discHint);
+        const discGroups = [];
+        const placeDisc = (g) => {
+            const i = discGroups.findIndex(x => x.title.localeCompare(g.title) > 0);
+            if (i >= 0) { discBody.insertBefore(g.head, discGroups[i].head); discBody.insertBefore(g.body, discGroups[i].head); discGroups.splice(i, 0, g); }
+            else { discBody.appendChild(g.head); discBody.appendChild(g.body); discGroups.push(g); }
+        };
+        const addDisc = (id) => {
+            const cat = categorize(id);
+            let g = cat.gunKey && gunGroups[cat.gunKey];
+            if (!g) {
+                g = discGroups.find(x => x.title === cat.group);
+                if (!g) { g = makeGroup(cat.group, false); placeDisc(g); }
+            }
+            discHint.remove();
+            addRow(g, id, cat.label, true);
+            applyFilter();
+        };
+        sndMods.found.forEach(addDisc);
+        scroll.appendChild(collapsible('Discovered Sounds', discBody, true));
+        scroll.appendChild(discBody);
+        onDiscover = addDisc;
+
+        const clear = document.createElement('div');
+        clear.className = 'mh-row';
+        const clearBtn = document.createElement('button');
+        clearBtn.className = 'mh-btn'; clearBtn.textContent = 'Clear Discovered'; clearBtn.id = 'chw-disc-clear';
+        clear.appendChild(clearBtn);
+        scroll.appendChild(clear);
+        clearBtn.onclick = () => {
+            sndMods.found.forEach(id => { delete sndMods.map[id]; delete fileAudio[id]; });
+            sndMods.found = [];
+            for (const g of groups.slice()) {
+                g.rows = g.rows.filter(r => { if (r.disc) { r.row.remove(); return false; } return true; });
+                if (discGroups.includes(g)) {
+                    g.head.remove(); g.body.remove();
+                    discGroups.splice(discGroups.indexOf(g), 1);
+                    groups.splice(groups.indexOf(g), 1);
+                } else retitle(g);
+            }
+            discBody.appendChild(discHint);
+            commit();
+        };
+
+        // Search: shows matching rows, opens their groups, hides the rest
+        function applyFilter() {
+            const q = filterIn.value.trim().toLowerCase();
+            for (const g of groups) {
+                const titleHit = g.title.toLowerCase().includes(q);
+                let any = false;
+                for (const r of g.rows) {
+                    const show = !q || titleHit || r.id.toLowerCase().includes(q) || r.label.toLowerCase().includes(q);
+                    r.row.style.display = show ? '' : 'none';
+                    if (show) any = true;
+                }
+                g.head.style.display = (!q || any) ? '' : 'none';
+                g.head._force = !!q && any;
+                g.head._hide = !!q && !any;
+                g.head._apply();
+            }
+        }
+        filterIn.oninput = applyFilter;
 
         fileIn.addEventListener('cancel', () => { if (fileTarget) { fileTarget.sync(); fileTarget = null; } });
         fileIn.onchange = () => {
@@ -1395,6 +1899,18 @@
             syncs.forEach(fn => fn());
         };
         refreshCount();
+
+        // ---------- Game UI ----------
+        const uiBody = document.createElement('div');
+        pane.appendChild(collapsible('Game UI', uiBody, true));
+        pane.appendChild(uiBody);
+        uiBody.appendChild(checkRow('Round game UI', () => roundUiOn, (v) => {
+            roundUiOn = v;
+            try { localStorage.setItem(ROUND_UI_KEY, String(v)); } catch (e) {}
+            applyRoundUi(v);
+        }));
+        uiBody.appendChild(noteRow("Rounds the game's own buttons, dropdowns, settings and stat boxes."));
+
         return pane;
     }
 
@@ -1708,7 +2224,7 @@
   const SSM2_CSS=`
     #ssm2-overlay{position:fixed;inset:0;z-index:2147483645;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.6);font-family:'Segoe UI',sans-serif}
     #ssm2-overlay.open{display:flex}
-    #ssm2-panel{width:680px;max-height:80vh;border-radius:6px;overflow:hidden;background:#0d1b2a;border:1px solid #1e3a5f;box-shadow:0 20px 60px rgba(0,0,0,0.9),0 0 0 1px rgba(74,158,255,0.1);display:flex;flex-direction:column}
+    #ssm2-panel{width:680px;max-height:80vh;border-radius:16px;overflow:hidden;background:#0d1b2a;border:1px solid #1e3a5f;box-shadow:0 20px 60px rgba(0,0,0,0.9),0 0 0 1px rgba(74,158,255,0.1);display:flex;flex-direction:column}
     #ssm2-panel *{box-sizing:border-box;font-size:inherit;letter-spacing:normal}
     #ssm2-head{background:#0a1520;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #1e3a5f;flex-shrink:0}
     #ssm2-head-title{font-size:13px;font-weight:800;color:#e0e0e0;letter-spacing:1px;text-transform:uppercase}
@@ -1728,7 +2244,7 @@
     #ssm2-live-score td{padding:5px 8px;font-size:12px;color:#ccc;text-align:center;border-bottom:1px solid #1e1e1e}
     #ssm2-live-score td:nth-child(2){text-align:left;font-weight:700;color:#e0e0e0}
     #ssm2-foot{padding:6px 12px;background:#0a1520;border-top:1px solid #1e3a5f;display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
-    .ssm2-btn{background:#0f2540;color:#7ab8d4;border:1px solid #1e3a5f;padding:3px 10px;border-radius:2px;font-size:9px;font-weight:800;cursor:pointer;letter-spacing:0.5px;text-transform:uppercase}
+    .ssm2-btn{background:#0f2540;color:#7ab8d4;border:1px solid #1e3a5f;padding:4px 12px;border-radius:10px;font-size:9px;font-weight:800;cursor:pointer;letter-spacing:0.5px;text-transform:uppercase}
     .ssm2-btn:hover{background:#4a9eff;color:#fff;border-color:#4a9eff}
     .ssm2-close{background:none;border:none;color:#555;cursor:pointer;font-size:16px;line-height:1;padding:0 2px}
     .ssm2-close:hover{color:#ff5f57}
