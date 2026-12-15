@@ -94,21 +94,179 @@
     let menu = null, paneStats = null, paneLog = null, statsBody = null, logList = null;
     let tabStats = null, tabLog = null;
     let menuVisible = true;
-    let tabTiers = null, paneTiers = null, tabMods = null, paneMods = null;
+    let tabTiers = null, paneTiers = null, tabMods = null, paneMods = null, tabFeedback = null, paneFeedback = null;
+    const MENU_SCALE = 0.72;
+    // Layout: 'pinned' sits under the Shop tab (and can be dragged); 'popup' is a centred window over a dimmed backdrop.
+    let layoutMode = 'pinned';
+    try { layoutMode = localStorage.getItem('chwLayout') === 'popup' ? 'popup' : 'pinned'; } catch (e) {}
+    let backdrop = null;
+    function centerMenu() {
+        if (!menu) return;
+        const pos = centerPos(window.innerWidth, window.innerHeight, menu.offsetWidth || 470, menu.offsetHeight || 520, MENU_SCALE);
+        menu.style.left = pos.x + 'px';
+        menu.style.top = pos.y + 'px';
+    }
+    function showBackdrop(on) { if (backdrop) backdrop.className = on ? 'on' : ''; }
+    function applyLayout(mode) {
+        layoutMode = mode === 'popup' ? 'popup' : 'pinned';
+        try { localStorage.setItem('chwLayout', layoutMode); } catch (e) {}
+        if (!menu) return;
+        if (layoutMode === 'popup') { if (menuVisible) { centerMenu(); showBackdrop(true); } }
+        else { showBackdrop(false); pinBelowShop(); }
+    }
     function setMenuVisible(v) {
         menuVisible = v;
         if (!menu) return;
         if (v) {
             menu.style.display = 'block';
+            if (layoutMode === 'popup') { centerMenu(); showBackdrop(true); }
             menu.classList.remove('chw-closing');
             menu.classList.add('chw-opening');
         } else {
             ddClose();
+            showBackdrop(false);
             menu.classList.remove('chw-opening');
             menu.classList.add('chw-closing');
-            setTimeout(() => { if (!menuVisible && menu) menu.style.display = 'none'; }, 180);
+            setTimeout(() => { if (!menuVisible && menu) menu.style.display = 'none'; }, 200);
         }
     }
+
+    // ===== FEEDBACK + POP-UP HELPERS =====
+    // Feedback is posted to a Discord channel through a webhook. To set it up in Discord:
+    //   Server Settings > Integrations > Webhooks > New Webhook > Copy Webhook URL, then paste it into FEEDBACK_WEBHOOK.
+    // Anyone who reads this script can see that URL. If it is ever abused, delete it in Discord and make a new one.
+    const DISCORD_INVITE = 'https://discord.gg/YeGhpHKPr';
+    const FEEDBACK_WEBHOOK = 'https://discord.com/api/webhooks/1582352207947505717/eY8I2YY6OMhN9JS4L6l9yR8ITXhHj5FBNbV2AiuV5NT8bnlnmZyzpdzKeDqsW0xpn2Rh';
+    const FEEDBACK_COOLDOWN_MS = 60000;
+    const FEEDBACK_MAX = 100;
+    const FEEDBACK_MIN = 1;
+    const FEEDBACK_KEY = 'chwFeedbackAt';
+    const FEEDBACK_CATEGORIES = ['Bug', 'Idea', 'Other'];
+
+    function webhookReady(url) {
+        return /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(String(url || ''));
+    }
+    // Only what the player typed, the type, and the script version. Mentions are stripped so nobody can ping the server.
+    function buildFeedbackPayload(category, name, text) {
+        const cat = FEEDBACK_CATEGORIES.includes(category) ? category : 'Other';
+        const clean = (v, n) => String(v || '').replace(/<@[!&]?\d+>/g, '').replace(/@(everyone|here)/gi, '@\u200b$1').trim().slice(0, n);
+        const embed = {
+            title: 'New feedback · ' + cat,
+            description: clean(text, FEEDBACK_MAX),
+            color: 0xff981f,
+            footer: { text: 'Auto Chicken Winner v' + CURRENT_VERSION },
+            timestamp: new Date().toISOString(),
+        };
+        const who = clean(name, 40);
+        if (who) embed.fields = [{ name: 'From', value: who, inline: true }];
+        return { username: 'Chicken Winner Feedback', allowed_mentions: { parse: [] }, embeds: [embed] };
+    }
+    function feedbackWait() {   // ms until another message may be sent
+        let last = 0;
+        try { last = parseInt(localStorage.getItem(FEEDBACK_KEY) || '0', 10) || 0; } catch (e) {}
+        return Math.max(0, FEEDBACK_COOLDOWN_MS - (Date.now() - last));
+    }
+    async function sendFeedback(category, name, text) {
+        const msg = String(text || '').trim();
+        if (!webhookReady(FEEDBACK_WEBHOOK)) return { ok: false, reason: 'not-configured' };
+        if (msg.length < FEEDBACK_MIN) return { ok: false, reason: 'too-short' };
+        const wait = feedbackWait();
+        if (wait > 0) return { ok: false, reason: 'cooldown', wait };
+        try {
+            const r = await fetch(FEEDBACK_WEBHOOK, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(buildFeedbackPayload(category, name, msg)),
+            });
+            if (r.ok) { try { localStorage.setItem(FEEDBACK_KEY, String(Date.now())); } catch (e) {} return { ok: true }; }
+            return { ok: false, reason: r.status === 429 ? 'rate-limited' : 'http', status: r.status };
+        } catch (e) { return { ok: false, reason: 'network' }; }
+    }
+    function feedbackMessage(res) {
+        if (res && res.ok) return 'Thanks! Your feedback was sent.';
+        switch (res && res.reason) {
+            case 'not-configured': return "Feedback isn't connected yet. Join our Discord to share it there.";
+            case 'too-short': return 'Please write at least ' + FEEDBACK_MIN + ' characters.';
+            case 'cooldown': return 'Please wait ' + Math.ceil((res.wait || 0) / 1000) + 's before sending another message.';
+            case 'rate-limited': return 'Discord is busy right now. Try again in a moment.';
+            default: return "Couldn't reach Discord. Your message is still here, so you can try again.";
+        }
+    }
+    // Top-left corner that centres a window of w x h (unscaled) shown at `scale`
+    function centerPos(vw, vh, w, h, scale) {
+        return { x: Math.max(8, Math.round((vw - w * scale) / 2)), y: Math.max(8, Math.round((vh - h * scale) / 2)) };
+    }
+
+    function buildFeedbackPane() {
+        const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+        const pane = el('div', 'mh-simple');
+        pane.style.display = 'none';
+        pane.appendChild(el('div', 'mh-sec-title', 'Feedback'));
+        pane.appendChild(el('div', 'mh-sec-sub', 'Tell us what to fix or add. It goes straight to our Discord.'));
+
+        const typeRow = el('div', 'mh-row');
+        typeRow.appendChild(el('span', 'mh-row-label', 'Type'));
+        const typeSel = el('select', 'mh-select');
+        FEEDBACK_CATEGORIES.forEach(c => { const o = el('option', '', c); o.value = c; typeSel.appendChild(o); });
+        typeRow.appendChild(typeSel);
+        pane.appendChild(typeRow);
+
+        const nameRow = el('div', 'mh-row');
+        nameRow.appendChild(el('span', 'mh-row-label', 'Your name'));
+        const nameIn = el('input', 'mh-search');
+        nameIn.type = 'text'; nameIn.maxLength = 40; nameIn.placeholder = 'Optional'; nameIn.style.maxWidth = '180px';
+        nameRow.appendChild(nameIn);
+        pane.appendChild(nameRow);
+
+        const msgRow = el('div', 'mh-row mh-fb-msg');
+        const msg = el('textarea', 'mh-textarea');
+        msg.maxLength = FEEDBACK_MAX; msg.placeholder = "What's on your mind?";
+        const counter = el('span', 'mh-hint', '0 / ' + FEEDBACK_MAX);
+        msgRow.appendChild(msg); msgRow.appendChild(counter);
+        pane.appendChild(msgRow);
+
+        const status = el('div', 'mh-fb-status', '');
+        pane.appendChild(status);
+
+        const actions = el('div', 'mh-footer');
+        const join = el('button', 'mh-btn', 'Join Discord');
+        const send = el('button', 'mh-btn warn', 'Send');
+        actions.appendChild(join); actions.appendChild(send);
+        pane.appendChild(actions);
+
+        const note = el('div', 'mh-row mh-note');
+        note.appendChild(el('span', 'mh-hint', 'Sends your message, its type and the script version to our Discord. Nothing else is collected.'));
+        pane.appendChild(note);
+
+        const configured = webhookReady(FEEDBACK_WEBHOOK);
+        let sending = false, timer = 0;
+        const setStatus = (text, kind) => { status.textContent = text; status.className = 'mh-fb-status' + (kind ? ' ' + kind : ''); };
+        const refresh = () => {
+            counter.textContent = msg.value.length + ' / ' + FEEDBACK_MAX;
+            send.disabled = !configured || sending || msg.value.trim().length < FEEDBACK_MIN || feedbackWait() > 0;
+        };
+        if (!configured) setStatus(feedbackMessage({ ok: false, reason: 'not-configured' }), 'err');
+        // typing here must not reach the game's hotkeys
+        [msg, nameIn].forEach(box => ['keydown', 'keyup', 'keypress'].forEach(t => box.addEventListener(t, (e) => e.stopPropagation())));
+        msg.oninput = refresh;
+        join.onclick = () => { try { window.open(DISCORD_INVITE, '_blank', 'noopener'); } catch (e) {} };
+        send.onclick = async () => {
+            if (send.disabled) return;
+            sending = true; refresh(); setStatus('Sending…');
+            const res = await sendFeedback(typeSel.value, nameIn.value, msg.value);
+            sending = false;
+            if (res.ok) {
+                msg.value = '';
+                setStatus(feedbackMessage(res), 'ok');
+                toast('Feedback sent. Thank you!');
+                clearTimeout(timer);
+                timer = setTimeout(refresh, FEEDBACK_COOLDOWN_MS + 50);
+            } else setStatus(feedbackMessage(res), 'err');
+            refresh();
+        };
+        refresh();
+        return pane;
+    }
+    // ===== END FEEDBACK + POP-UP HELPERS =====
 
     // Find egg icon from page
     function getEggIconSrc() {
@@ -126,268 +284,213 @@
     }
 
     // ===== THEMES =====
+    // A theme is a set of colours. The menu's CSS reads them as variables (--bg, --ink, --card, ...).
     const THEMES = {
+        game: {
+            light: true,
+            bg: 'linear-gradient(#1192bc 0%,#3ea2c7 22%,#5bb2d2 48%,#75c3de 76%,#8dd3ea 100%)',
+            edge: '#0C576F', ink: '#0C576F', sub: 'rgba(12,87,111,0.72)',
+            card: 'rgba(255,255,255,0.30)', cardEdge: 'rgba(255,255,255,0.55)', cardHover: 'rgba(255,255,255,0.46)',
+            side: 'rgba(255,255,255,0.38)',
+            pill: '#1f8fb6', pillEdge: '#0a6a8a', pillInk: '#d9f3fb',
+            accent: 'linear-gradient(#ffb23f,#ff961d)', accentEdge: '#cf700c', accentInk: '#ffffff', accentSolid: '#ff981f',
+            input: '#ffffff', inputEdge: 'rgba(14,118,151,0.35)', inputInk: '#0C576F',
+            off: '#3b8fae', knob: '#ffffff', info: 'rgba(255,255,255,0.6)',
+            title: '#ffffff', titleShadow: 'rgba(11,147,189,0.9)',
+            shadow: '0 18px 44px rgba(0,0,0,0.45)', pop: '#eaf7fc',
+        },
         dark: {
-            bg:        '#1b1b1b',
-            bg2:       '#252525',
-            bg3:       '#222',
-            border:    '#111',
-            border2:   '#333',
-            titlebar:  '#2a2a2a',
-            accent:    '#4a9eff',
-            text:      '#e0e0e0',
-            textDim:   '#999',
-            textSub:   '#bbb',
-            hint:      '#888',
-            rowHover:  '#222',
-            rowBorder: '#1e1e1e',
-            checkBg:   '#1b1b1b',
-            shadow:    '0 12px 34px rgba(0,0,0,.55), 0 0 0 1px #333',
+            light: false,
+            bg: '#1b1b1b', edge: '#000000', ink: '#e0e0e0', sub: '#9a9a9a',
+            card: '#262626', cardEdge: '#333333', cardHover: '#2e2e2e', side: '#202020',
+            pill: '#2a2a2a', pillEdge: '#111111', pillInk: '#aaaaaa',
+            accent: '#4a9eff', accentEdge: '#2f7fd6', accentInk: '#ffffff', accentSolid: '#4a9eff',
+            input: '#111111', inputEdge: '#444444', inputInk: '#dddddd',
+            off: '#444444', knob: '#dddddd', info: '#222222',
+            title: '#e0e0e0', titleShadow: 'transparent',
+            shadow: '0 12px 34px rgba(0,0,0,0.55)', pop: '#1b1b1b',
         },
         blue: {
-            bg:        '#1a4a6b',
-            bg2:       '#1e5578',
-            bg3:       '#175070',
-            border:    '#0d3550',
-            border2:   '#2a7aaa',
-            titlebar:  '#0f3d5c',
-            accent:    '#7dd4f0',
-            text:      '#ffffff',
-            textDim:   '#9dd4ee',
-            textSub:   '#c8e8f5',
-            hint:      '#7ab8d4',
-            rowHover:  '#1e5578',
-            rowBorder: '#164a68',
-            checkBg:   '#1a4a6b',
-            shadow:    '0 12px 34px rgba(0,0,0,.55), 0 0 0 1px #2a7aaa',
+            light: false,
+            bg: '#1a4a6b', edge: '#0d3550', ink: '#ffffff', sub: '#9dd4ee',
+            card: '#1e5578', cardEdge: '#2a7aaa', cardHover: '#256a94', side: '#175070',
+            pill: '#0f3d5c', pillEdge: '#0d3550', pillInk: '#9dd4ee',
+            accent: '#7dd4f0', accentEdge: '#4fb3d6', accentInk: '#06324a', accentSolid: '#7dd4f0',
+            input: '#0d3550', inputEdge: '#2a7aaa', inputInk: '#ffffff',
+            off: '#2a6a90', knob: '#ffffff', info: '#175070',
+            title: '#ffffff', titleShadow: '#0d3550',
+            shadow: '0 12px 34px rgba(0,0,0,0.55)', pop: '#1a4a6b',
         },
         shell: {
-            bg:        '#5bbcdb',
-            bg2:       '#4aadce',
-            bg3:       '#3d9ec0',
-            border:    '#2a8aab',
-            border2:   '#7dd4f0',
-            titlebar:  '#2a9bcf',
-            accent:    '#f5a623',
-            text:      '#ffffff',
-            textDim:   '#d6f0fb',
-            textSub:   '#eaf7fd',
-            hint:      '#d0eef9',
-            rowHover:  '#4aadce',
-            rowBorder: '#3d9ec0',
-            checkBg:   '#5bbcdb',
-            shadow:    '0 12px 34px rgba(0,0,0,.55), 0 0 0 1px #2a9bcf',
+            light: false,
+            bg: '#5bbcdb', edge: '#2a8aab', ink: '#ffffff', sub: '#d6f0fb',
+            card: '#4aadce', cardEdge: '#7dd4f0', cardHover: '#56b8d8', side: '#3d9ec0',
+            pill: '#2a9bcf', pillEdge: '#2a8aab', pillInk: '#eaf7fd',
+            accent: '#f5a623', accentEdge: '#c97f0c', accentInk: '#ffffff', accentSolid: '#f5a623',
+            input: '#2a8aab', inputEdge: '#7dd4f0', inputInk: '#ffffff',
+            off: '#2a8aab', knob: '#ffffff', info: '#3d9ec0',
+            title: '#ffffff', titleShadow: '#2a8aab',
+            shadow: '0 12px 34px rgba(0,0,0,0.55)', pop: '#5bbcdb',
         },
     };
+    const THEME_NAMES = [['game', 'Game'], ['dark', 'Dark'], ['blue', 'Blue'], ['shell', 'Shell']];
 
-    let currentTheme = localStorage.getItem('chwTheme') || 'dark';
+    // Tier colours: darker shades on light themes so they stay readable
+    const TIER_PALETTE = {
+        dark:  { 1: '#86efac', 2: '#94a3b8', 3: '#4ade80', 4: '#38bdf8', 5: '#c084fc', 6: '#ffd700', 7: '#ff4500' },
+        light: { 1: '#15803d', 2: '#475569', 3: '#0f766e', 4: '#0369a1', 5: '#7e22ce', 6: '#b45309', 7: '#c2410c' },
+    };
+    const tierPalette = () => TIER_PALETTE[(THEMES[currentTheme] || THEMES.game).light ? 'light' : 'dark'];
+    let tierLabels = [];
+
+    // The menu used to default to Dark. Move everyone to the new Game look once; they can still pick another.
+    let currentTheme = 'game';
+    try {
+        if (localStorage.getItem('chwThemeV2') !== '1') { localStorage.setItem('chwThemeV2', '1'); localStorage.setItem('chwTheme', 'game'); }
+        const savedTheme = localStorage.getItem('chwTheme');
+        if (savedTheme && THEMES[savedTheme]) currentTheme = savedTheme;
+    } catch (e) {}
 
     function applyTheme(name) {
+        if (!THEMES[name]) name = 'game';
         currentTheme = name;
-        localStorage.setItem('chwTheme', name);
-        const t = THEMES[name];
+        try { localStorage.setItem('chwTheme', name); } catch (e) {}
         if (!menu) return;
         const s = menu.querySelector('#chw-theme-vars');
-        if (s) s.textContent = themeVars(t);
-        // sync dropdown
-        const sel = menu && menu.querySelector('select');
+        if (s) s.textContent = themeVars(THEMES[name]);
+        const sel = menu.querySelector('#chw-theme-select');
         if (sel) sel.value = name;
+        const pal = tierPalette();
+        tierLabels.forEach(({ el, i }) => { el.style.color = pal[i]; });
+        if (logList) renderLog();
     }
 
     function themeVars(t) {
-        return `
-            #chw-menu { background:${t.bg}!important; border-color:${t.border}!important; box-shadow:${t.shadow}!important; }
-            #chw-menu .mh-titlebar { background:${t.titlebar}!important; border-color:${t.border}!important; }
-            #chw-menu .mh-titlebar-title { color:${t.text}!important; }
-            #chw-menu .mh-titlebar-ver { color:${t.textDim}!important; }
-            #chw-menu .mh-tabs { background:${t.bg3}!important; border-color:${t.border}!important; }
-            #chw-menu .mh-tab { color:${t.textDim}!important; }
-            #chw-menu .mh-tab.active { color:${t.text}!important; background:${t.accent}33!important; }
-            #chw-menu .chw-ddbtn { background:${t.bg3}!important; color:${t.text}!important; border-color:${t.border2}!important; }
-            #chw-menu .mh-tab:hover:not(.active) { color:${t.textSub}!important; }
-            #chw-menu .mh-section-head { background:${t.bg2}!important; border-color:${t.border}!important; color:${t.accent}!important; }
-            #chw-menu .mh-section-head span { color:${t.textDim}!important; }
-            #chw-menu .mh-row { border-color:${t.rowBorder}!important; color:${t.textSub}!important; }
-            #chw-menu .mh-row:hover { background:${t.rowHover}!important; }
-            #chw-menu .mh-row-label { color:${t.text}!important; }
-            #chw-menu .mh-row-val { color:${t.text}!important; }
-            #chw-menu .mh-row-sub { color:${t.textSub}!important; }
-            #chw-menu .mh-check { background:${t.checkBg}!important; border-color:${t.border2}!important; }
-            #chw-menu .mh-check.on { background:${t.accent}!important; border-color:${t.accent}!important; }
-            #chw-menu .mh-footer { background:${t.bg3}!important; border-color:${t.border}!important; }
-            #chw-menu .mh-btn { background:${t.bg2}!important; color:${t.textSub}!important; border-color:${t.border2}!important; }
-            #chw-menu .mh-btn:hover { background:${t.accent}!important; color:#fff!important; border-color:${t.accent}!important; }
-            #chw-menu .mh-hint { color:${t.hint}!important; }
-            #chw-menu .mh-log-row { border-color:${t.rowBorder}!important; color:${t.textSub}!important; }
-            #chw-menu .mh-log-row:nth-child(even) { background:${t.bg2}!important; }
-            #chw-menu .mh-log-left { color:${t.text}!important; }
-            #chw-menu .mh-log-time { color:${t.textDim}!important; }
-            #chw-menu .mh-empty { color:${t.textDim}!important; }
-            #chw-menu .mh-log-scroll { scrollbar-color:${t.accent} ${t.border}!important; }
-            #chw-menu .mh-log-scroll::-webkit-scrollbar-track { background:${t.border}!important; }
-            #chw-menu .mh-log-scroll::-webkit-scrollbar-thumb { background:${t.border2}!important; }
-        `;
+        return '#chw-menu{' +
+            '--bg:' + t.bg + ';--edge:' + t.edge + ';--ink:' + t.ink + ';--sub:' + t.sub + ';' +
+            '--card:' + t.card + ';--card-edge:' + t.cardEdge + ';--card-hover:' + t.cardHover + ';--side:' + t.side + ';' +
+            '--pill:' + t.pill + ';--pill-edge:' + t.pillEdge + ';--pill-ink:' + t.pillInk + ';' +
+            '--accent:' + t.accent + ';--accent-edge:' + t.accentEdge + ';--accent-ink:' + t.accentInk + ';--accent-solid:' + t.accentSolid + ';' +
+            '--input:' + t.input + ';--input-edge:' + t.inputEdge + ';--input-ink:' + t.inputInk + ';' +
+            '--off:' + t.off + ';--knob:' + t.knob + ';--info:' + t.info + ';' +
+            '--title:' + t.title + ';--title-shadow:' + t.titleShadow + ';--shadow:' + t.shadow + ';}\n';
     }
 
     const mhStyle = document.createElement('style');
-    mhStyle.textContent = `
+    mhStyle.textContent = themeVars(THEMES.game) + `
         #chw-menu * { box-sizing:border-box; margin:0; padding:0; }
-        @keyframes chw-menu-in  { from { opacity:0; transform:scale(0.62) translateY(-10px); } to { opacity:1; transform:scale(0.72) translateY(0); } }
-        @keyframes chw-menu-out { from { opacity:1; transform:scale(0.72); } to { opacity:0; transform:scale(0.64) translateY(-8px); } }
-        #chw-menu.chw-opening { animation:chw-menu-in .18s ease-out both; }
-        #chw-menu.chw-closing { animation:chw-menu-out .16s ease-in both; }
+        @keyframes chw-menu-in  { from { opacity:0; transform:scale(0.66) translateY(14px); } to { opacity:1; transform:scale(0.72) translateY(0); } }
+        @keyframes chw-menu-out { from { opacity:1; transform:scale(0.72) translateY(0); } to { opacity:0; transform:scale(0.67) translateY(10px); } }
+        @keyframes chw-fade { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+        #chw-menu.chw-opening { animation:chw-menu-in .28s cubic-bezier(.2,.9,.25,1) both; }
+        #chw-menu.chw-closing { animation:chw-menu-out .18s cubic-bezier(.4,0,1,1) both; }
+        #chw-menu .mh-fade { animation:chw-fade .22s ease both; }
         #chw-menu.chw-collapsed > :not(.mh-titlebar) { display:none !important; }
         #chw-menu {
-            position:fixed; top:420px; left:10px; z-index:2147483646;
-            width:300px;
-            font-family:'Segoe UI',Arial,sans-serif;
+            position:fixed; top:420px; left:10px; z-index:2147483646; width:470px;
+            font-family:'Nunito','Segoe UI',Arial,sans-serif; font-weight:700; color:var(--ink);
             transform:scale(0.72); transform-origin:top left;
-            border-radius:0;
-            background:#1b1b1b;
-            border:1px solid #111;
-            box-shadow:4px 4px 0 #000, 0 0 0 1px #333;
-            user-select:none;
-            display:none;
-            overflow:hidden;
+            background:var(--bg); border:4px solid var(--edge); border-radius:22px; box-shadow:var(--shadow);
+            user-select:none; display:none; overflow:hidden;
         }
         /* Title bar */
-        #chw-menu .mh-titlebar {
-            background:#2a2a2a;
-            padding:5px 8px;
-            display:flex; align-items:center; justify-content:space-between;
-            cursor:move;
-            border-bottom:1px solid #111;
-        }
-        #chw-menu .mh-titlebar-left {
-            display:flex; align-items:center; gap:6px;
-        }
-        #chw-menu .mh-titlebar-btn {
-            width:11px; height:11px; border-radius:50%;
-            border:1px solid #000; cursor:pointer; flex-shrink:0;
-        }
-        #chw-menu .mh-titlebar-btn.close { background:#ff5f57; }
-        #chw-menu .mh-titlebar-btn.min   { background:#febc2e; }
-        #chw-menu .mh-titlebar-btn.max   { background:#28c840; }
-        #chw-menu .mh-titlebar-title {
-            font-size:11px; font-weight:700; color:#ddd;
-            letter-spacing:0.5px; margin-left:4px;
-        }
-        #chw-menu .mh-titlebar-ver {
-            font-size:9px; color:#555; letter-spacing:0.5px;
-        }
-        /* Tab bar */
-        #chw-menu .mh-tabs {
-            display:flex; background:#222; border-bottom:1px solid #111;
-        }
-        #chw-menu .mh-tab {
-            flex:1; padding:5px 0; text-align:center;
-            font-size:10px; font-weight:700; letter-spacing:0.8px;
-            color:#999; border:none; background:transparent; cursor:pointer;
-            text-transform:uppercase; border-bottom:2px solid transparent;
-            transition:color .1s;
-        }
-        #chw-menu .mh-tab.active { color:#fff; border-bottom:2px solid #4a9eff; }
-        #chw-menu .mh-tab:hover:not(.active) { color:#aaa; }
-        /* Section header - like MH "— Section —" */
-        #chw-menu .mh-section-head {
-            display:flex; align-items:center; justify-content:space-between;
-            padding:4px 8px 3px;
-            background:#252525;
-            border-top:1px solid #111; border-bottom:1px solid #111;
-            font-size:10px; font-weight:700; color:#4a9eff;
-            letter-spacing:0.8px; text-transform:uppercase;
-        }
-        #chw-menu .mh-section-head span { color:#333; font-size:9px; }
-        /* Row */
-        #chw-menu .mh-row {
-            display:flex; align-items:center; justify-content:space-between;
-            padding:4px 10px;
-            border-bottom:1px solid #1e1e1e;
-            font-size:11px; color:#bbb;
-            transition:background .1s;
-        }
-        #chw-menu .mh-row:hover { background:#222; }
-        #chw-menu .mh-row-label { display:flex; align-items:center; gap:5px; color:#e0e0e0; }
-        #chw-menu .mh-row-val { color:#fff; font-weight:700; font-size:11px; }
-        #chw-menu .mh-row-sub { color:#bbb; font-size:9px; }
-        /* Toggle - MH style checkbox */
-        #chw-menu .mh-check {
-            width:13px; height:13px; border:1px solid #555;
-            background:#1b1b1b; border-radius:2px; cursor:pointer;
-            display:flex; align-items:center; justify-content:center;
-            flex-shrink:0; transition:all .1s;
-        }
-        #chw-menu .mh-check.on { background:#4a9eff; border-color:#4a9eff; }
-        #chw-menu .mh-check.on::after { content:'✓'; color:#fff; font-size:9px; font-weight:900; line-height:1; }
+        #chw-menu .mh-titlebar { position:relative; display:flex; align-items:center; justify-content:center; padding:12px 74px 4px; cursor:move; }
+        #chw-menu .mh-titlebar-title { font-family:'Sigmar One','Nunito',sans-serif; font-weight:400; font-size:22px; letter-spacing:1px; text-transform:uppercase; white-space:nowrap; color:var(--title); text-shadow:var(--title-shadow) 3px 3px 0; }
+        #chw-menu .mh-titlebar-actions { position:absolute; right:12px; top:12px; display:flex; gap:6px; }
+        #chw-menu .mh-titlebar-btn { width:26px; height:26px; border-radius:50%; background:rgba(255,255,255,0.25); color:#fff; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:900; cursor:pointer; transition:background .12s; }
+        #chw-menu .mh-titlebar-btn:hover { background:rgba(255,255,255,0.45); }
+        #chw-menu .mh-titlebar-btn.close::after { content:'\\2715'; }
+        #chw-menu .mh-titlebar-btn.min::after { content:'\\2013'; }
+        /* Tabs: big rounded tiles, the open one is orange */
+        #chw-menu .mh-tabs { display:flex; gap:8px; padding:8px 12px 10px; }
+        #chw-menu .mh-tab { flex:1; padding:9px 0; border-radius:14px; border:3px solid var(--pill-edge); background:var(--pill); color:var(--pill-ink); font-family:'Sigmar One','Nunito',sans-serif; font-weight:400; font-size:12px; letter-spacing:.3px; white-space:nowrap; text-transform:uppercase; cursor:pointer; box-shadow:inset 0 2px 0 rgba(255,255,255,0.18); transition:filter .12s; }
+        #chw-menu .mh-tab:hover:not(.active) { filter:brightness(1.12); }
+        #chw-menu .mh-tab.active { background:var(--accent); border-color:var(--accent-edge); color:var(--accent-ink); text-shadow:0 2px 0 rgba(0,0,0,0.25); box-shadow:inset 0 2px 0 rgba(255,255,255,0.35); }
+        /* Sidebar + content */
+        #chw-menu .mh-split { display:flex; gap:12px; margin:0 12px 10px; align-items:stretch; }
+        #chw-menu .mh-simple { margin:0 12px 10px; }
+        #chw-menu .mh-side { width:134px; flex:none; display:flex; flex-direction:column; gap:6px; padding:8px; border-radius:16px; background:var(--side); border:1px solid var(--card-edge); }
+        #chw-menu .mh-sideitem { padding:7px 10px; border-radius:12px; color:var(--ink); font-size:12px; font-weight:800; cursor:pointer; transition:background .12s; }
+        #chw-menu .mh-sideitem:hover { background:var(--card-hover); }
+        #chw-menu .mh-sideitem.active { background:var(--accent); color:var(--accent-ink); box-shadow:inset 0 2px 0 rgba(255,255,255,0.3), 0 2px 0 var(--accent-edge); }
+        #chw-menu .mh-main { flex:1; min-width:0; max-height:360px; overflow-y:auto; padding-right:4px; }
+        #chw-menu .mh-sec-title { font-family:'Sigmar One','Nunito',sans-serif; font-weight:400; font-size:17px; text-transform:uppercase; color:var(--ink); }
+        #chw-menu .mh-sec-sub { font-size:11px; font-weight:700; color:var(--sub); padding:2px 0 8px; margin-bottom:8px; border-bottom:1px solid var(--card-edge); }
+        /* Group headers (weapon groups, discovered sounds) */
+        #chw-menu .mh-section-head { display:flex; align-items:center; justify-content:space-between; margin:8px 0 4px; padding:6px 12px; border-radius:12px; background:var(--pill); border:1px solid var(--pill-edge); color:var(--pill-ink); font-size:11px; font-weight:900; letter-spacing:.6px; text-transform:uppercase; }
+        #chw-menu .mh-section-head span { color:inherit; opacity:.85; font-size:10px; }
+        /* Cards */
+        #chw-menu .mh-row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 6px; padding:9px 12px; border-radius:14px; background:var(--card); border:1px solid var(--card-edge); font-size:12px; color:var(--ink); transition:background .1s; }
+        #chw-menu .mh-row:hover { background:var(--card-hover); }
+        #chw-menu .mh-note { background:none; border-color:transparent; padding:2px 6px; margin-bottom:4px; }
+        #chw-menu .mh-note:hover { background:none; }
+        #chw-menu .mh-row-label { display:flex; align-items:center; gap:5px; color:var(--ink); font-weight:800; }
+        #chw-menu .mh-row-val { color:var(--ink); font-weight:900; font-size:12px; }
+        #chw-menu .mh-row-sub { color:var(--sub); font-size:10px; font-weight:700; }
+        /* Switch */
+        #chw-menu .mh-check { position:relative; flex-shrink:0; width:40px; height:22px; border-radius:22px; background:var(--off); cursor:pointer; transition:background .15s; }
+        #chw-menu .mh-check::after { content:''; position:absolute; left:3px; top:3px; width:16px; height:16px; border-radius:50%; background:var(--knob); box-shadow:0 1px 3px rgba(0,0,0,0.3); transition:transform .15s; }
+        #chw-menu .mh-check.on { background:var(--accent); }
+        #chw-menu .mh-check.on::after { transform:translateX(18px); }
+        /* Buttons */
+        #chw-menu .mh-btn { padding:6px 14px; border-radius:12px; border:3px solid #0C576F; background:#0b93bd; color:#fff; font:800 11px 'Nunito','Segoe UI',sans-serif; letter-spacing:.4px; text-transform:uppercase; text-shadow:0 2px 0 rgba(0,0,0,0.25); cursor:pointer; box-shadow:inset 0 2px 0 rgba(255,255,255,0.3), 0 3px 0 rgba(0,0,0,0.18); transition:filter .1s, transform .1s; }
+        #chw-menu .mh-btn:hover { filter:brightness(1.1); }
+        #chw-menu .mh-btn:active { transform:translateY(2px); }
+        #chw-menu .mh-btn.warn { background:linear-gradient(#ffb23f,#ff961d); border-color:#cf700c; }
+        #chw-menu .mh-btn.danger { background:#e81616; border-color:#881a1a; }
+        #chw-menu .mh-hint { font-size:10px; font-weight:800; color:var(--sub); letter-spacing:.4px; text-transform:uppercase; }
+        #chw-menu .mh-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px; padding:8px 12px; border-radius:14px; background:var(--card); border:1px solid var(--card-edge); }
+        /* Inputs and dropdown buttons */
+        #chw-menu select, #chw-menu input[type=text], #chw-menu .mh-select { padding:5px 9px; border-radius:10px; border:1px solid var(--input-edge); background:var(--input); color:var(--input-ink); font:700 11px 'Nunito','Segoe UI',sans-serif; outline:none; cursor:pointer; max-width:140px; }
+        #chw-menu input[type=text] { cursor:text; max-width:none; }
+        #chw-menu .mh-search { width:100%; }
+        #chw-menu input[type=range] { accent-color:var(--accent-solid); }
+        #chw-menu .chw-ddbtn { max-width:118px; padding:4px 10px; border-radius:10px; border:1px solid var(--input-edge); background:var(--input); color:var(--input-ink); font:800 10px 'Nunito','Segoe UI',sans-serif; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; transition:filter .12s; }
+        #chw-menu .chw-ddbtn:hover { filter:brightness(1.08); }
         /* Log */
-        #chw-menu .mh-log-scroll { max-height:200px; overflow-y:auto; }
-        #chw-menu .mh-log-scroll { scrollbar-width:thin; scrollbar-color:#444 #111; }
-        #chw-menu .mh-log-scroll::-webkit-scrollbar { width:4px !important; background:#111 !important; }
-        #chw-menu .mh-log-scroll::-webkit-scrollbar-track { background:#111 !important; box-shadow:none !important; }
-        #chw-menu .mh-log-scroll::-webkit-scrollbar-thumb { background:#444 !important; border-radius:2px !important; border:none !important; }
-        #chw-menu .mh-log-scroll::-webkit-scrollbar-thumb:hover { background:#666 !important; }
-        #chw-menu .mh-log-scroll::-webkit-scrollbar-button { display:none !important; height:0 !important; }
-        #chw-menu .mh-log-row {
-            display:flex; align-items:center; justify-content:space-between;
-            padding:3px 10px; border-bottom:1px solid #1e1e1e;
-            font-size:10px; color:#bbb;
-        }
-        #chw-menu .mh-log-row:nth-child(even) { background:#1e1e1e; }
-        #chw-menu .mh-log-left { display:flex; align-items:center; gap:4px; }
-        #chw-menu .mh-log-time { color:#444; font-size:9px; white-space:nowrap; }
+        #chw-menu .mh-log-scroll { max-height:300px; overflow-y:auto; border-radius:14px; }
+        #chw-menu .mh-main .mh-log-scroll { max-height:none; overflow:visible; }
+        #chw-menu .mh-log-row { display:flex; align-items:center; justify-content:space-between; margin:0 0 4px; padding:7px 12px; border-radius:12px; background:var(--card); border:1px solid var(--card-edge); font-size:11px; color:var(--ink); }
+        #chw-menu .mh-log-left { display:flex; align-items:center; gap:4px; color:var(--ink); font-weight:800; }
+        #chw-menu .mh-log-time { color:var(--sub); font-size:10px; white-space:nowrap; }
         #chw-menu .mh-log-ico { width:13px; height:13px; object-fit:contain; }
-        #chw-menu .mh-empty { padding:14px; text-align:center; color:#444; font-size:10px; letter-spacing:1px; text-transform:uppercase; }
-        /* Footer */
-        #chw-menu .mh-footer {
-            display:flex; align-items:center; justify-content:space-between;
-            padding:4px 8px; background:#222; border-top:1px solid #111;
+        #chw-menu .mh-empty { padding:16px; text-align:center; color:var(--sub); font-size:11px; font-weight:800; letter-spacing:.6px; text-transform:uppercase; }
+        /* Auto-reset countdown */
+        #chw-menu .mh-countdown-wrap { display:flex; align-items:center; justify-content:space-between; padding:10px 12px; border-radius:14px 14px 0 0; background:var(--card); border:1px solid var(--card-edge); border-bottom:none; }
+        #chw-menu .mh-countdown-label { font-size:10px; font-weight:800; color:var(--sub); letter-spacing:.6px; text-transform:uppercase; }
+        #chw-menu .mh-countdown-val { font-size:17px; font-weight:900; color:var(--ink); font-variant-numeric:tabular-nums; letter-spacing:2px; }
+        #chw-menu .mh-countdown-bar-wrap { height:10px; margin-bottom:8px; border-radius:0 0 14px 14px; overflow:hidden; background:var(--card); border:1px solid var(--card-edge); border-top:none; }
+        #chw-menu .mh-countdown-bar { height:100%; background:var(--accent); transition:width 1s linear; }
+        /* Bottom info bar */
+        #chw-menu .mh-infobar { display:flex; align-items:center; gap:8px; margin:0 12px 12px; padding:8px 12px; border-radius:14px; background:var(--info); border:1px solid var(--card-edge); font-size:11px; font-weight:800; color:var(--ink); }
+        #chw-menu .mh-infobar .dot { width:10px; height:10px; border-radius:50%; background:#ff981f; box-shadow:0 0 0 2px rgba(255,255,255,0.7); }
+        #chw-menu .mh-infobar .grow { flex:1; }
+        #chw-menu .mh-infobar .pill { padding:3px 9px; border-radius:999px; background:rgba(19,186,101,0.2); color:#0e8c4c; font-size:10px; font-weight:900; }
+        /* Scrollbars */
+        #chw-menu .mh-main, #chw-menu .mh-log-scroll { scrollbar-width:thin; scrollbar-color:var(--sub) transparent; }
+        #chw-menu ::-webkit-scrollbar { width:6px; height:6px; }
+        #chw-menu ::-webkit-scrollbar-track { background:transparent; }
+        #chw-menu ::-webkit-scrollbar-thumb { background:var(--sub); border-radius:999px; }
+        /* Feedback form */
+        #chw-menu textarea.mh-textarea { width:100%; min-height:96px; resize:vertical; padding:9px 11px; border-radius:12px; border:1px solid var(--input-edge); background:var(--input); color:var(--input-ink); font:700 12px 'Nunito','Segoe UI',sans-serif; outline:none; user-select:text; }
+        #chw-menu input[type=text] { user-select:text; }
+        #chw-menu .mh-fb-msg { flex-direction:column; align-items:stretch; gap:6px; }
+        #chw-menu .mh-fb-msg .mh-hint { align-self:flex-end; }
+        #chw-menu .mh-fb-status { min-height:16px; padding:2px 6px; font-size:11px; font-weight:800; color:var(--ink); }
+        #chw-menu .mh-fb-status.ok { color:#0e8c4c; }
+        #chw-menu .mh-fb-status.err { color:#c42020; }
+        #chw-menu .mh-btn:disabled { opacity:.5; cursor:not-allowed; filter:none; transform:none; }
+        #chw-menu .mh-infobar .ibtn { padding:3px 10px; border-radius:999px; background:#5865F2; color:#fff; font-size:10px; font-weight:900; letter-spacing:.3px; cursor:pointer; transition:filter .12s; }
+        #chw-menu .mh-infobar .ibtn:hover { filter:brightness(1.12); }
+        @media (prefers-reduced-motion: reduce) {
+            #chw-menu.chw-opening, #chw-menu.chw-closing, #chw-menu .mh-fade, .chw-pop-in { animation:none !important; }
+            #chw-menu *, #chw-backdrop { transition:none !important; }
         }
-        #chw-menu .mh-btn {
-            background:#2a2a2a; color:#bbb; border:1px solid #444;
-            padding:3px 8px; border-radius:2px; font-size:9px; font-weight:700;
-            cursor:pointer; letter-spacing:0.5px; text-transform:uppercase;
-            transition:all .1s;
-        }
-        #chw-menu .mh-btn:hover { background:#4a9eff; color:#fff; border-color:#4a9eff; }
-        #chw-menu .mh-hint { font-size:9px; color:#888; letter-spacing:0.5px; text-transform:uppercase; }
-        #chw-menu .mh-countdown-wrap {
-            display:flex; align-items:center; justify-content:space-between;
-            padding:8px 10px; background:#111; border-bottom:1px solid #1e1e1e;
-        }
-        #chw-menu .mh-countdown-label { font-size:9px; color:#555; letter-spacing:1px; text-transform:uppercase; }
-        #chw-menu .mh-countdown-val {
-            font-size:14px; font-weight:900; color:#4a9eff;
-            font-variant-numeric:tabular-nums; letter-spacing:2px;
-            text-shadow:0 0 8px rgba(74,158,255,0.6);
-        }
-        #chw-menu .mh-countdown-bar-wrap {
-            height:2px; background:#1e1e1e; margin:0 10px 6px;
-        }
-        #chw-menu .mh-countdown-bar {
-            height:2px; background:linear-gradient(90deg,#4a9eff,#00d4ff);
-            transition:width 1s linear;
-            box-shadow:0 0 6px rgba(74,158,255,0.5);
-        }
-        /* ---- rounded look ---- */
-        #chw-menu { border-radius:16px; }
-        #chw-menu .mh-titlebar { border-radius:16px 16px 0 0; padding:7px 12px; }
-        #chw-menu .mh-titlebar-btn { width:12px; height:12px; }
-        #chw-menu .mh-tabs { padding:5px 6px; gap:4px; border-bottom:none !important; }
-        #chw-menu .mh-tab { border-radius:10px; border-bottom:none !important; padding:6px 0; }
-        #chw-menu .mh-tab.active { border-bottom:none !important; background:rgba(74,158,255,0.2); }
-        #chw-menu .mh-section-head { margin:6px 8px 3px; padding:5px 10px; border-radius:10px; border:none !important; }
-        #chw-menu .mh-row { margin:1px 6px; padding:5px 9px; border-radius:10px; border-bottom:none !important; }
-        #chw-menu .mh-check { border-radius:6px; }
-        #chw-menu .mh-btn { border-radius:10px; padding:4px 10px; }
-        #chw-menu .mh-footer { margin:6px 8px 8px; padding:5px 8px; border-radius:12px; border:none !important; }
-        #chw-menu .mh-log-scroll { border-radius:12px; }
-        #chw-menu .mh-log-row { margin:1px 6px; border-radius:9px; border-bottom:none !important; }
-        #chw-menu .mh-countdown-wrap { margin:4px 8px 0; border-radius:12px 12px 0 0; }
-        #chw-menu .mh-countdown-bar-wrap { margin:0 8px 6px; border-radius:0 0 12px 12px; overflow:hidden; }
-        #chw-menu .mh-countdown-bar { border-radius:3px; }
-        #chw-menu select, #chw-menu input[type=text] { border-radius:10px !important; }
-        #chw-menu .chw-ddbtn { max-width:112px; padding:3px 9px; border-radius:10px; border:1px solid #444; background:#111; color:#ddd; font:600 9px 'Segoe UI',sans-serif; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; transition:filter .12s; }
-        #chw-menu .chw-ddbtn:hover { filter:brightness(1.25); }
+        /* Pop-up layout: dimmed backdrop and the drop-down animation (these live outside the menu) */
+        #chw-backdrop { position:fixed; inset:0; z-index:2147483645; background:rgba(7,39,52,0.5); backdrop-filter:blur(2px); opacity:0; pointer-events:none; transition:opacity .22s ease; }
+        #chw-backdrop.on { opacity:1; pointer-events:auto; }
+        @keyframes chw-pop { from { opacity:0; transform:scale(0.66) translateY(-4px); } to { opacity:1; transform:scale(0.72) translateY(0); } }
+        .chw-pop-in { animation:chw-pop .16s ease-out both; }
     `;
     document.head.appendChild(mhStyle);
 
@@ -401,13 +504,11 @@
         const titlebar = document.createElement('div');
         titlebar.className = 'mh-titlebar';
         titlebar.innerHTML =
-            '<div class="mh-titlebar-left">' +
-              '<div class="mh-titlebar-btn close"></div>' +
-              '<div class="mh-titlebar-btn min"></div>' +
-              '<div class="mh-titlebar-btn max"></div>' +
-              '<span class="mh-titlebar-title">Auto Chicken Winner</span>' +
-            '</div>' +
-            '<span class="mh-titlebar-ver">v' + CURRENT_VERSION + ' — H</span>';
+            '<span class="mh-titlebar-title">Auto Chicken Winner</span>' +
+            '<div class="mh-titlebar-actions">' +
+              '<div class="mh-titlebar-btn min" title="Minimize"></div>' +
+              '<div class="mh-titlebar-btn close" title="Close"></div>' +
+            '</div>';
         menu.appendChild(titlebar);
 
         // close btn
@@ -429,19 +530,27 @@
         tabMods = document.createElement('button');
         tabMods.className = 'mh-tab';
         tabMods.textContent = 'Mods';
+        tabFeedback = document.createElement('button');
+        tabFeedback.className = 'mh-tab';
+        tabFeedback.textContent = 'Feedback';
         tabs.appendChild(tabStats);
         tabs.appendChild(tabLog);
         tabs.appendChild(tabTiers);
         tabs.appendChild(tabMods);
+        tabs.appendChild(tabFeedback);
         menu.appendChild(tabs);
 
         const showTab = (name) => {
             ddClose();
-            const map = { stats:[tabStats,paneStats], log:[tabLog,paneLog], tiers:[tabTiers,paneTiers], mods:[tabMods,paneMods] };
+            const map = { stats:[tabStats,paneStats], log:[tabLog,paneLog], tiers:[tabTiers,paneTiers], mods:[tabMods,paneMods], feedback:[tabFeedback,paneFeedback] };
             for (const k in map) {
                 const on = k === name;
                 map[k][0].className = 'mh-tab' + (on ? ' active' : '');
-                if (map[k][1]) map[k][1].style.display = on ? 'block' : 'none';
+                const pn = map[k][1];
+                if (pn) {
+                    pn.style.display = on ? '' : 'none';
+                    if (on && pn.classList) { pn.classList.remove('mh-fade'); void pn.offsetWidth; pn.classList.add('mh-fade'); }
+                }
             }
             if (name === 'log') renderLog();
         };
@@ -449,26 +558,18 @@
         tabLog.onclick   = () => showTab('log');
         tabTiers.onclick = () => showTab('tiers');
         tabMods.onclick  = () => showTab('mods');
+        tabFeedback.onclick = () => showTab('feedback');
 
-        // Stats pane
-        paneStats = document.createElement('div');
-        paneStats.style.display = 'block';
-
-        // Stats section
-        const sh1 = document.createElement('div');
-        sh1.className = 'mh-section-head';
-        sh1.innerHTML = '— Session Stats <span>today</span>';
-        paneStats.appendChild(sh1);
-
+        // Stats pane: sections in a sidebar on the left, cards on the right
         statsBody = document.createElement('div');
-        paneStats.appendChild(statsBody);
+        const secSession = document.createElement('div');
+        secSession.appendChild(statsBody);
+        const foot = document.createElement('div');
+        foot.className = 'mh-footer';
+        foot.innerHTML = '<button class="mh-btn warn" id="chw-reset">Reset Stats</button><span class="mh-hint">Auto Mod Active</span>';
+        secSession.appendChild(foot);
 
-        // Automation section
-        const sh2 = document.createElement('div');
-        sh2.className = 'mh-section-head';
-        sh2.innerHTML = '— Automation';
-        paneStats.appendChild(sh2);
-
+        const secAuto = document.createElement('div');
         const autoRow = document.createElement('div');
         autoRow.className = 'mh-row';
         autoRow.style.cursor = 'pointer';
@@ -485,21 +586,15 @@
             autoCheck.className = 'mh-check' + (stats.chickenAuto ? ' on' : '');
             save();
         };
-        paneStats.appendChild(autoRow);
+        secAuto.appendChild(autoRow);
 
-        // Reset countdown section
-        const sh4 = document.createElement('div');
-        sh4.className = 'mh-section-head';
-        sh4.innerHTML = '— Auto Reset';
-        paneStats.appendChild(sh4);
-
+        const secReset = document.createElement('div');
         const countdownWrap = document.createElement('div');
         countdownWrap.className = 'mh-countdown-wrap';
         countdownWrap.innerHTML =
             '<span class="mh-countdown-label">Next reset in</span>' +
             '<span class="mh-countdown-val" id="chw-countdown">--:--:--</span>';
-        paneStats.appendChild(countdownWrap);
-
+        secReset.appendChild(countdownWrap);
         const barWrap = document.createElement('div');
         barWrap.className = 'mh-countdown-bar-wrap';
         const bar = document.createElement('div');
@@ -507,24 +602,18 @@
         bar.id = 'chw-countdown-bar';
         bar.style.width = '100%';
         barWrap.appendChild(bar);
-        paneStats.appendChild(barWrap);
+        secReset.appendChild(barWrap);
 
-        // Theme section
-        const sh3 = document.createElement('div');
-        sh3.className = 'mh-section-head';
-        sh3.innerHTML = '— Theme';
-        paneStats.appendChild(sh3);
-
+        const secTheme = document.createElement('div');
         const themeRow = document.createElement('div');
         themeRow.className = 'mh-row';
-
         const themeLabel = document.createElement('span');
         themeLabel.className = 'mh-row-label';
         themeLabel.textContent = 'Theme';
-
         const themeSelect = document.createElement('select');
-        themeSelect.style.cssText = 'background:#111;color:#ddd;border:1px solid #444;border-radius:10px;font-size:10px;font-family:Segoe UI,sans-serif;padding:3px 7px;cursor:pointer;outline:none;';
-        [['dark','Dark'],['blue','Blue'],['shell','Shell']].forEach(([val, lbl]) => {
+        themeSelect.id = 'chw-theme-select';
+        themeSelect.className = 'mh-select';
+        THEME_NAMES.forEach(([val, lbl]) => {
             const opt = document.createElement('option');
             opt.value = val;
             opt.textContent = lbl;
@@ -532,16 +621,36 @@
             themeSelect.appendChild(opt);
         });
         themeSelect.onchange = () => applyTheme(themeSelect.value);
-
         themeRow.appendChild(themeLabel);
         themeRow.appendChild(themeSelect);
-        paneStats.appendChild(themeRow);
+        secTheme.appendChild(themeRow);
 
-        // Footer
-        const foot = document.createElement('div');
-        foot.className = 'mh-footer';
-        foot.innerHTML = '<button class="mh-btn" id="chw-reset">Reset Stats</button><span class="mh-hint">Auto Mod Active</span>';
-        paneStats.appendChild(foot);
+        const layoutRow = document.createElement('div');
+        layoutRow.className = 'mh-row';
+        const layoutLabel = document.createElement('span');
+        layoutLabel.className = 'mh-row-label';
+        layoutLabel.textContent = 'Window';
+        const layoutSelect = document.createElement('select');
+        layoutSelect.id = 'chw-layout-select';
+        layoutSelect.className = 'mh-select';
+        [['pinned', 'Pinned under Shop'], ['popup', 'Pop-up (centred)']].forEach(([val, lbl]) => {
+            const opt = document.createElement('option');
+            opt.value = val;
+            opt.textContent = lbl;
+            layoutSelect.appendChild(opt);
+        });
+        layoutSelect.value = layoutMode;
+        layoutSelect.onchange = () => applyLayout(layoutSelect.value);
+        layoutRow.appendChild(layoutLabel);
+        layoutRow.appendChild(layoutSelect);
+        secTheme.appendChild(layoutRow);
+
+        paneStats = makeSplitPane([
+            { title: 'Session',    sub: "Today's plays and eggs.", el: secSession },
+            { title: 'Automation', sub: "Let the script open, crack and close Chick'n Winner for you.", el: secAuto },
+            { title: 'Auto Reset', sub: 'Stats clear on their own every 24 hours.', el: secReset },
+            { title: 'Appearance', sub: 'Theme and window style.', el: secTheme },
+        ]);
         menu.appendChild(paneStats);
 
         // Theme vars style (injected into menu so it scopes correctly)
@@ -551,12 +660,16 @@
 
         // Log pane
         paneLog = document.createElement('div');
+        paneLog.className = 'mh-simple';
         paneLog.style.display = 'none';
-
-        const lsh = document.createElement('div');
-        lsh.className = 'mh-section-head';
-        lsh.innerHTML = '— Reward Log';
-        paneLog.appendChild(lsh);
+        const lTitle = document.createElement('div');
+        lTitle.className = 'mh-sec-title';
+        lTitle.textContent = 'Reward Log';
+        const lSub = document.createElement('div');
+        lSub.className = 'mh-sec-sub';
+        lSub.textContent = "Everything Chick'n Winner gave you.";
+        paneLog.appendChild(lTitle);
+        paneLog.appendChild(lSub);
 
         logList = document.createElement('div');
         logList.className = 'mh-log-scroll';
@@ -564,25 +677,32 @@
 
         const logFoot = document.createElement('div');
         logFoot.className = 'mh-footer';
-        logFoot.innerHTML = '<button class="mh-btn" id="chw-log-clear">Clear Log</button><span class="mh-hint">' + rewardLog.length + ' entries</span>';
+        logFoot.innerHTML = '<button class="mh-btn danger" id="chw-log-clear">Clear Log</button><span class="mh-hint">' + rewardLog.length + ' entries</span>';
         paneLog.appendChild(logFoot);
         menu.appendChild(paneLog);
 
         // Tiers pane (Chick'n Winner drop table)
         paneTiers = document.createElement('div');
+        paneTiers.className = 'mh-simple';
         paneTiers.style.display = 'none';
-        const tsh = document.createElement('div');
-        tsh.className = 'mh-section-head';
-        tsh.innerHTML = "— Chick'n Winner Tiers";
-        paneTiers.appendChild(tsh);
-        const tierColors = { 1:'#86efac', 2:'#94a3b8', 3:'#4ade80', 4:'#38bdf8', 5:'#c084fc', 6:'#ffd700', 7:'#ff4500' };
+        const tTitle = document.createElement('div');
+        tTitle.className = 'mh-sec-title';
+        tTitle.textContent = "Chick'n Winner Tiers";
+        const tSub = document.createElement('div');
+        tSub.className = 'mh-sec-sub';
+        tSub.textContent = 'What each tier costs and how often it drops.';
+        paneTiers.appendChild(tTitle);
+        paneTiers.appendChild(tSub);
+        tierLabels = [];
         for (let i = 7; i >= 1; i--) {
             const t = CHW_TIERS[i];
             const tr = document.createElement('div');
             tr.className = 'mh-row';
             tr.innerHTML =
-                '<span class="mh-row-label" style="color:' + tierColors[i] + '!important;font-weight:800">' + t.emoji + ' T' + i + ' ' + t.name + '</span>' +
+                '<span class="mh-row-label" style="font-weight:900">' + t.emoji + ' T' + i + ' ' + t.name + '</span>' +
                 '<span class="mh-row-val">' + t.eggs.toLocaleString() + ' <span class="mh-row-sub">· ' + t.rate + '</span></span>';
+            const lab = tr.querySelector('.mh-row-label');
+            if (lab) { lab.style.color = tierPalette()[i]; tierLabels.push({ el: lab, i }); }
             paneTiers.appendChild(tr);
         }
         const tfoot = document.createElement('div');
@@ -594,8 +714,22 @@
         paneMods = buildModsPane();
         menu.appendChild(paneMods);
 
+        paneFeedback = buildFeedbackPane();
+        menu.appendChild(paneFeedback);
+
         logFoot.querySelector('#chw-log-clear').onclick = () => { rewardLog = []; saveLog(); logFoot.querySelector('.mh-hint').textContent = '0 entries'; };
 
+        const infobar = document.createElement('div');
+        infobar.className = 'mh-infobar';
+        infobar.innerHTML = '<span class="dot"></span><span>Auto Chicken Winner v' + CURRENT_VERSION + '</span><span class="grow"></span><span class="pill">Active</span><span class="mh-hint">H to hide</span><span class="ibtn" id="chw-discord">Discord</span>';
+        menu.appendChild(infobar);
+        const discordBtn = infobar.querySelector('#chw-discord');
+        if (discordBtn) discordBtn.onclick = () => { try { window.open(DISCORD_INVITE, '_blank', 'noopener'); } catch (e) {} };
+
+        backdrop = document.createElement('div');
+        backdrop.id = 'chw-backdrop';
+        backdrop.onclick = () => setMenuVisible(false);
+        document.body.appendChild(backdrop);
         document.body.appendChild(menu);
 
         // Drag: 1:1 with the mouse (the menu scales from its top-left corner, so left/top are screen pixels)
@@ -617,6 +751,7 @@
         const endDrag = () => {
             if (!drag) return;
             drag = null;
+            if (layoutMode === 'popup') return;   // the pop-up is always re-centred, so it never overwrites the pinned spot
             try { localStorage.setItem('chwMenuPos', JSON.stringify({ x: parseFloat(menu.style.left), y: parseFloat(menu.style.top) })); } catch (err) {}
         };
         titlebar.addEventListener('pointerup', endDrag);
@@ -643,6 +778,7 @@
 
     function pinBelowShop(force) {
         if (!menu) return;
+        if (layoutMode === 'popup') { if (menuVisible) centerMenu(); return; }
         if (force !== true) {
             try {
                 const p = JSON.parse(localStorage.getItem('chwMenuPos'));
@@ -693,15 +829,8 @@
             return;
         }
         const eggSrc = getEggIconSrc();
-        const TIER_COLORS = {
-            'Mythical':  '#ff4500',
-            'Leggacy':   '#ffd700',
-            'Souvenir':  '#c084fc',
-            'Clutch':    '#38bdf8',
-            'Precious':  '#4ade80',
-            'Limited':   '#94a3b8',
-            'Fresh':     '#86efac',
-        };
+        const pal = tierPalette();
+        const TIER_COLORS = { 'Mythical': pal[7], 'Leggacy': pal[6], 'Souvenir': pal[5], 'Clutch': pal[4], 'Precious': pal[3], 'Limited': pal[2], 'Fresh': pal[1] };
         entries.forEach(entry => {
             const row = document.createElement('div');
             row.className = 'mh-log-row';
@@ -746,6 +875,12 @@
         setMenuVisible(!menuVisible);
     });
 
+    // Esc closes the pop-up (pop-up layout only, so it never fights the game's own Esc)
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape' || layoutMode !== 'popup' || !menuVisible) return;
+        setMenuVisible(false);
+    });
+
     // ===== IN-GAME DETECTION =====
     function isInGame() {
         const app = window.vueApp;
@@ -770,7 +905,8 @@
             if (inGame !== menu._lastInGame) {
                 menu._debounceCount = (menu._debounceCount || 0) + 1;
                 if (menu._debounceCount >= 2) {
-                    setMenuVisible(!inGame);
+                    if (layoutMode === 'popup') { if (inGame) setMenuVisible(false); }   // the pop-up only opens when you press H
+                    else setMenuVisible(!inGame);
                     menu._lastInGame = inGame;
                     menu._debounceCount = 0;
                 }
@@ -1395,6 +1531,58 @@
         return { group: 'Other', gunKey: '', label: id.replace(/_/g, ' ') };
     }
 
+    // ---- Sidebar layout: a search box + list of sections on the left, the open section on the right ----
+    function makeSplitPane(items) {
+        const wrap = document.createElement('div');
+        wrap.className = 'mh-split';
+        const side = document.createElement('div'); side.className = 'mh-side';
+        const main = document.createElement('div'); main.className = 'mh-main';
+        const search = document.createElement('input');
+        search.type = 'text'; search.className = 'mh-search'; search.placeholder = 'Search settings…';
+        side.appendChild(search);
+        const entries = items.map((it) => {
+            const btn = document.createElement('div');
+            btn.className = 'mh-sideitem'; btn.textContent = it.title;
+            const sec = document.createElement('div');
+            sec.className = 'mh-sec';
+            const h = document.createElement('div'); h.className = 'mh-sec-title'; h.textContent = it.title;
+            const sub = document.createElement('div'); sub.className = 'mh-sec-sub'; sub.textContent = it.sub || '';
+            sec.appendChild(h); sec.appendChild(sub); sec.appendChild(it.el);
+            sec.style.display = 'none';
+            side.appendChild(btn); main.appendChild(sec);
+            return { it, btn, sec, hit: true };
+        });
+        const empty = document.createElement('div');
+        empty.className = 'mh-empty'; empty.textContent = 'No settings match'; empty.style.display = 'none';
+        main.appendChild(empty);
+        let cur = 0;
+        const select = (i) => {
+            cur = i;
+            entries.forEach((e, j) => {
+                e.btn.className = 'mh-sideitem' + (j === i ? ' active' : '');
+                e.sec.style.display = j === i ? '' : 'none';
+                if (j === i) { e.sec.className = 'mh-sec'; void e.sec.offsetWidth; e.sec.className = 'mh-sec mh-fade'; }
+            });
+            ddClose();
+        };
+        entries.forEach((e, i) => { e.btn.onclick = () => select(i); });
+        search.addEventListener('input', () => {
+            const q = search.value.trim().toLowerCase();
+            let firstHit = -1;
+            entries.forEach((e, i) => {
+                e.hit = !q || e.it.title.toLowerCase().includes(q) || String(e.sec.textContent || '').toLowerCase().includes(q);
+                e.btn.style.display = e.hit ? '' : 'none';
+                if (e.hit && firstHit < 0) firstHit = i;
+            });
+            if (firstHit < 0) { entries.forEach(e => { e.sec.style.display = 'none'; }); empty.style.display = ''; }
+            else { empty.style.display = 'none'; select(entries[cur].hit ? cur : firstHit); }
+        });
+        main.addEventListener('scroll', () => ddClose());
+        wrap.appendChild(side); wrap.appendChild(main);
+        select(0);
+        return wrap;
+    }
+
     // ---- Searchable dropdown: one shared popup with a search box, drawn on top of everything ----
     let ddEl = null, ddBtn = null;
     function ddOutside(e) {
@@ -1411,23 +1599,24 @@
         const same = ddBtn === btn;
         ddClose();
         if (same) return;                       // clicking the button again closes it
-        const t = (typeof THEMES !== 'undefined' && THEMES[currentTheme]) || { bg: '#1b1b1b', bg3: '#222', border2: '#333', text: '#e0e0e0', accent: '#4a9eff' };
+        const t = (typeof THEMES !== 'undefined' && THEMES[currentTheme]) || { pop: '#eaf7fc', input: '#ffffff', inputEdge: 'rgba(14,118,151,0.35)', inputInk: '#0C576F', accentSolid: '#ff981f' };
         const pop = document.createElement('div');
         pop.id = 'chw-dd';
+        pop.className = 'chw-pop-in';
         pop.style.cssText = 'position:fixed;z-index:2147483647;width:230px;box-sizing:border-box;padding:6px;border-radius:14px;' +
             'transform:scale(0.72);transform-origin:top left;box-shadow:0 14px 36px rgba(0,0,0,.6);font:12px "Segoe UI",sans-serif;' +
-            'background:' + t.bg + ';border:1px solid ' + t.border2 + ';color:' + t.text + ';';
+            'background:' + t.pop + ';border:1px solid ' + t.inputEdge + ';color:' + t.inputInk + ';';
         const search = document.createElement('input');
         search.type = 'text'; search.placeholder = 'Search sounds…';
         search.style.cssText = 'width:100%;box-sizing:border-box;margin:0 0 6px;padding:7px 10px;border-radius:10px;outline:none;font:inherit;' +
-            'border:1px solid ' + t.border2 + ';background:' + t.bg3 + ';color:' + t.text + ';';
+            'border:1px solid ' + t.inputEdge + ';background:' + t.input + ';color:' + t.inputInk + ';';
         const list = document.createElement('div');
         list.style.cssText = 'max-height:220px;overflow-y:auto;border-radius:10px;';
         pop.appendChild(search);
         pop.appendChild(list);
 
         let filtered = [], items = [], hi = 0;
-        const paint = () => items.forEach((d, i) => { d.style.background = i === hi ? t.accent + '33' : 'transparent'; });
+        const paint = () => items.forEach((d, i) => { d.style.background = i === hi ? t.accentSolid + '33' : 'transparent'; });
         const choose = (o) => { ddClose(); onPick(o.value); };
         const render = () => {
             const q = search.value.trim().toLowerCase();
@@ -1439,7 +1628,7 @@
                 const d = document.createElement('div');
                 d.textContent = o.label;
                 d.style.cssText = 'padding:6px 10px;border-radius:9px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' +
-                    (o.value === current ? 'font-weight:800;color:' + t.accent + ';' : '');
+                    (o.value === current ? 'font-weight:800;color:' + t.accentSolid + ';' : '');
                 d.onmouseover = () => { hi = i; paint(); };
                 d.onclick = () => choose(o);
                 list.appendChild(d);
@@ -1616,8 +1805,6 @@
 
     // The Mods tab
     function buildModsPane() {
-        const pane = document.createElement('div');
-        pane.style.display = 'none';
 
         // A section header that minimizes / expands its body
         const collapsible = (txt, body, open) => {
@@ -1654,23 +1841,20 @@
             return r.row;
         };
         const noteRow = (txt) => {
-            const row = document.createElement('div'); row.className = 'mh-row';
+            const row = document.createElement('div'); row.className = 'mh-row mh-note';
             const s = document.createElement('span'); s.className = 'mh-hint'; s.style.cssText = 'text-transform:none;line-height:1.4'; s.textContent = txt;
             row.appendChild(s);
             return row;
         };
-        const selStyle = 'background:#111;color:#ddd;border:1px solid #444;border-radius:2px;font-size:9px;font-family:Segoe UI,sans-serif;padding:2px 3px;cursor:pointer;outline:none;max-width:104px;';
 
         // ---------- Sound Mods ----------
         const soundBody = document.createElement('div');
-        pane.appendChild(collapsible('Sound Mods', soundBody, true));
-        pane.appendChild(soundBody);
 
         soundBody.appendChild(checkRow('Custom gun sounds', () => sndMods.enabled, (v) => { sndMods.enabled = v; saveSndMods(); }));
 
         const scopeRow = mkRow('Apply to');
         const scopeSel = document.createElement('select');
-        scopeSel.style.cssText = selStyle;
+        scopeSel.className = 'mh-select';
         [['me', 'Only me'], ['all', 'Everyone']].forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; scopeSel.appendChild(o); });
         scopeSel.value = sndMods.scope;
         scopeSel.onchange = () => { sndMods.scope = scopeSel.value === 'all' ? 'all' : 'me'; saveSndMods(); };
@@ -1701,13 +1885,12 @@
         filterRow.className = 'mh-row';
         const filterIn = document.createElement('input');
         filterIn.type = 'text'; filterIn.placeholder = 'Search sounds…';
-        filterIn.style.cssText = 'width:100%;background:#111;color:#ddd;border:1px solid #444;border-radius:2px;font-size:10px;padding:3px 5px;outline:none;font-family:Segoe UI,sans-serif;';
+        filterIn.className = 'mh-search';
         filterRow.appendChild(filterIn);
         soundBody.appendChild(filterRow);
 
         const scroll = document.createElement('div');
         scroll.className = 'mh-log-scroll';
-        scroll.style.maxHeight = '300px';
         soundBody.appendChild(scroll);
         scroll.addEventListener('scroll', () => ddClose());
 
@@ -1902,8 +2085,6 @@
 
         // ---------- Game UI ----------
         const uiBody = document.createElement('div');
-        pane.appendChild(collapsible('Game UI', uiBody, true));
-        pane.appendChild(uiBody);
         uiBody.appendChild(checkRow('Round game UI', () => roundUiOn, (v) => {
             roundUiOn = v;
             try { localStorage.setItem(ROUND_UI_KEY, String(v)); } catch (e) {}
@@ -1911,7 +2092,12 @@
         }));
         uiBody.appendChild(noteRow("Rounds the game's own buttons, dropdowns, settings and stat boxes."));
 
-        return pane;
+        const split = makeSplitPane([
+            { title: 'Sound Mods', sub: 'Swap gun sounds. By default only you hear the change.', el: soundBody },
+            { title: 'Game UI', sub: "Visual tweaks for the game's own menus.", el: uiBody },
+        ]);
+        split.style.display = 'none';
+        return split;
     }
 
     // ===== INIT =====
@@ -1921,7 +2107,7 @@
         buildMenu();
         renderMenu();
         renderLog();
-        setMenuVisible(true);
+        if (layoutMode !== 'popup') setMenuVisible(true);
     }, 100);
 
 })();
