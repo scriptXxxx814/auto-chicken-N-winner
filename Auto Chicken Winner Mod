@@ -1,4 +1,4 @@
-// ==UserScript==
+
 // @name         Auto Chicken Winner Mod
 // @namespace    http://tampermonkey.net/
 // @version      6.5
@@ -136,7 +136,7 @@
     //   Server Settings > Integrations > Webhooks > New Webhook > Copy Webhook URL, then paste it into FEEDBACK_WEBHOOK.
     // Anyone who reads this script can see that URL. If it is ever abused, delete it in Discord and make a new one.
     const DISCORD_INVITE = 'https://discord.gg/YeGhpHKPr';
-    const FEEDBACK_WEBHOOK = 'https://discord.com/api/webhooks/1582523599905099917/E_E2OojCjUkGKpHZ-yfxw5KFdZLHUOVIRRp0ev-C3P3fwPXodRwHMvnBeupHUs9OCPW_';
+    const FEEDBACK_WEBHOOK = 'https://discord.com/api/webhooks/1582352207947505717/eY8I2YY6OMhN9JS4L6l9yR8ITXhHj5FBNbV2AiuV5NT8bnlnmZyzpdzKeDqsW0xpn2Rh';
     const FEEDBACK_COOLDOWN_MS = 60000;
     const FEEDBACK_MAX = 1000;
     const FEEDBACK_MIN = 5;
