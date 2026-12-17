@@ -136,10 +136,10 @@
     //   Server Settings > Integrations > Webhooks > New Webhook > Copy Webhook URL, then paste it into FEEDBACK_WEBHOOK.
     // Anyone who reads this script can see that URL. If it is ever abused, delete it in Discord and make a new one.
     const DISCORD_INVITE = 'https://discord.gg/YeGhpHKPr';
-    const FEEDBACK_WEBHOOK = 'https://discord.com/api/webhooks/1582352207947505717/eY8I2YY6OMhN9JS4L6l9yR8ITXhHj5FBNbV2AiuV5NT8bnlnmZyzpdzKeDqsW0xpn2Rh';
+    const FEEDBACK_WEBHOOK = 'https://discord.com/api/webhooks/1582523599905099917/E_E2OojCjUkGKpHZ-yfxw5KFdZLHUOVIRRp0ev-C3P3fwPXodRwHMvnBeupHUs9OCPW_';
     const FEEDBACK_COOLDOWN_MS = 60000;
-    const FEEDBACK_MAX = 100;
-    const FEEDBACK_MIN = 1;
+    const FEEDBACK_MAX = 1000;
+    const FEEDBACK_MIN = 5;
     const FEEDBACK_KEY = 'chwFeedbackAt';
     const FEEDBACK_CATEGORIES = ['Bug', 'Idea', 'Other'];
 
@@ -265,6 +265,117 @@
         };
         refresh();
         return pane;
+    }
+
+    // ----- Share skin wins to Discord (opt-in) -----
+    // Nothing is sent until the player says yes on the one-time card (or switches it on under Stats > Community).
+    // What is posted: the item name, its tier, and an optional display name the player typed. Nothing else.
+    const WINS_WEBHOOK = 'https://discord.com/api/webhooks/1582523599905099917/E_E2OojCjUkGKpHZ-yfxw5KFdZLHUOVIRRp0ev-C3P3fwPXodRwHMvnBeupHUs9OCPW_';
+    const SHARE_KEY = 'chwShareWins';          // 'yes' | 'no' | not set yet
+    const SHARE_NAME_KEY = 'chwShareName';
+    const SHARE_LAST_KEY = 'chwLastShare';
+    const TIER_EMBED_COLORS = { Fresh: 0x86efac, Limited: 0x94a3b8, Precious: 0x4ade80, Clutch: 0x38bdf8, Souvenir: 0xc084fc, Leggacy: 0xffd700, Mythical: 0xff4500 };
+
+    function cleanName(v) {
+        return String(v || '').replace(/https?:\/\/\S+/gi, '').replace(/<@[!&]?\d+>/g, '').replace(/@(everyone|here)/gi, '@\u200b$1').replace(/\s+/g, ' ').trim().slice(0, 24);
+    }
+    function getShareChoice() { try { const v = localStorage.getItem(SHARE_KEY); return v === 'yes' || v === 'no' ? v : ''; } catch (e) { return ''; } }
+    function setShareChoice(v) { try { localStorage.setItem(SHARE_KEY, v); } catch (e) {} }
+    function getShareName() { try { return cleanName(localStorage.getItem(SHARE_NAME_KEY)); } catch (e) { return ''; } }
+    function setShareName(n) { try { localStorage.setItem(SHARE_NAME_KEY, cleanName(n)); } catch (e) {} }
+    function refreshShareUi() {
+        const c = document.getElementById('chw-share-check');
+        if (c) c.className = 'mh-check' + (getShareChoice() === 'yes' ? ' on' : '');
+        const n = document.getElementById('chw-share-name');
+        if (n) n.value = getShareName();
+    }
+    function buildWinPayload(item, tier, name) {
+        const itemText = String(item || 'Unknown item').replace(/[*_`~|>]/g, '').replace(/<@[!&]?\d+>/g, '').replace(/@(everyone|here)/gi, '@\u200b$1').trim().slice(0, 100);
+        const embed = {
+            title: 'Skin won' + (tier ? ' · ' + tier.name : ''),
+            description: '**' + itemText + '**',
+            color: (tier && TIER_EMBED_COLORS[tier.name]) || 0xff981f,
+            fields: [],
+            footer: { text: 'Auto Chicken Winner v' + CURRENT_VERSION },
+            timestamp: new Date().toISOString(),
+        };
+        if (tier) {
+            embed.fields.push({ name: 'Tier', value: tier.name + ' (' + tier.rate + ')', inline: true });
+            embed.fields.push({ name: 'Cost', value: Number(tier.eggs).toLocaleString() + ' eggs', inline: true });
+        }
+        embed.fields.push({ name: 'Player', value: cleanName(name) || 'Anonymous', inline: true });
+        return { username: 'Chicken Winner Wins', allowed_mentions: { parse: [] }, embeds: [embed] };
+    }
+    async function postJson(url, body) {
+        try {
+            const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            let retry = 0;
+            try { retry = Math.round(Number(r.headers && r.headers.get && r.headers.get('retry-after')) * 1000) || 0; } catch (e) {}
+            return { ok: !!r.ok, status: r.status, retry };
+        } catch (e) { return { ok: false, status: 0, retry: 0 }; }
+    }
+    // Posts go out one at a time, at least 2 s apart, and a busy Discord (429) is retried once.
+    const winQueue = [];
+    let winBusy = false;
+    const winWait = (ms) => new Promise(r => setTimeout(r, ms));
+    async function flushWins() {
+        if (winBusy) return;
+        winBusy = true;
+        try {
+            while (winQueue.length) {
+                const payload = winQueue.shift();
+                let res = await postJson(WINS_WEBHOOK, payload);
+                if (res.status === 429) { await winWait(Math.min(10000, res.retry || 2000)); res = await postJson(WINS_WEBHOOK, payload); }
+                await winWait(2000);
+            }
+        } finally { winBusy = false; }
+    }
+    function shareWin(item, tier) {
+        if (!webhookReady(WINS_WEBHOOK)) return false;
+        const key = item + '|' + (tier ? tier.name : '');
+        let last = null;
+        try { last = JSON.parse(localStorage.getItem(SHARE_LAST_KEY)); } catch (e) {}
+        if (last && last.key === key && Date.now() - last.t < 300000) return false;   // the same win again within 5 min (page reload)
+        try { localStorage.setItem(SHARE_LAST_KEY, JSON.stringify({ key, t: Date.now() })); } catch (e) {}
+        if (winQueue.length >= 5) return false;
+        winQueue.push(buildWinPayload(item, tier, getShareName()));
+        flushWins();
+        return true;
+    }
+    const pendingWins = [];
+    function maybeShareWin(item, tier) {
+        if (!webhookReady(WINS_WEBHOOK)) return;
+        const choice = getShareChoice();
+        if (choice === 'no') return;
+        if (choice === 'yes') { shareWin(item, tier); return; }
+        if (pendingWins.length < 3) pendingWins.push({ item, tier });
+        askShareConsent();
+    }
+    function askShareConsent() {
+        if (document.getElementById('chw-consent')) return;
+        const mk = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+        const first = pendingWins[0];
+        const card = mk('div', 'chw-consent');
+        card.id = 'chw-consent';
+        card.appendChild(mk('h4', '', 'Share your skin wins?'));
+        card.appendChild(mk('p', '', (first ? 'You just won ' + first.item + '. ' : '') +
+            'Post your skin wins to our Discord? Only the item name, its tier and the name below are sent. You can change this any time under Stats > Community.'));
+        const nameIn = mk('input');
+        nameIn.type = 'text'; nameIn.maxLength = 24; nameIn.placeholder = 'Display name (optional)'; nameIn.value = getShareName();
+        ['keydown', 'keyup', 'keypress'].forEach(t => nameIn.addEventListener(t, (e) => e.stopPropagation()));
+        card.appendChild(nameIn);
+        const row = mk('div', 'row');
+        const no = mk('button', '', 'No thanks');
+        const yes = mk('button', 'yes', 'Yes, share');
+        no.onclick = () => { setShareChoice('no'); pendingWins.length = 0; card.remove(); refreshShareUi(); };
+        yes.onclick = () => {
+            setShareName(nameIn.value); setShareChoice('yes'); card.remove(); refreshShareUi();
+            pendingWins.splice(0).forEach(w => shareWin(w.item, w.tier));
+            toast('Sharing is on. You can turn it off under Stats > Community.');
+        };
+        row.appendChild(no); row.appendChild(yes);
+        card.appendChild(row);
+        document.body.appendChild(card);
     }
     // ===== END FEEDBACK + POP-UP HELPERS =====
 
@@ -489,6 +600,15 @@
         /* Pop-up layout: dimmed backdrop and the drop-down animation (these live outside the menu) */
         #chw-backdrop { position:fixed; inset:0; z-index:2147483645; background:rgba(7,39,52,0.5); backdrop-filter:blur(2px); opacity:0; pointer-events:none; transition:opacity .22s ease; }
         #chw-backdrop.on { opacity:1; pointer-events:auto; }
+        @keyframes chw-card-in { from { opacity:0; transform:translateX(-50%) translateY(10px); } to { opacity:1; transform:translateX(-50%) translateY(0); } }
+        .chw-consent { position:fixed; left:50%; bottom:24px; z-index:2147483647; width:340px; box-sizing:border-box; padding:14px 16px; border-radius:16px; background:linear-gradient(#1192bc,#5bb2d2 55%,#8dd3ea); border:3px solid #0C576F; box-shadow:0 14px 36px rgba(0,0,0,0.5); color:#0C576F; font:700 12px 'Nunito','Segoe UI',sans-serif; animation:chw-card-in .25s ease both; }
+        .chw-consent h4 { margin:0 0 6px; font:400 15px 'Sigmar One','Nunito',sans-serif; text-transform:uppercase; color:#fff; text-shadow:rgba(11,147,189,0.9) 2px 2px 0; }
+        .chw-consent p { margin:0 0 8px; line-height:1.4; }
+        .chw-consent input { width:100%; box-sizing:border-box; margin:0 0 10px; padding:7px 10px; border-radius:10px; border:1px solid rgba(14,118,151,0.35); background:#fff; color:#0C576F; font:700 12px 'Nunito','Segoe UI',sans-serif; outline:none; }
+        .chw-consent .row { display:flex; gap:8px; justify-content:flex-end; }
+        .chw-consent button { padding:6px 14px; border-radius:12px; border:3px solid #0C576F; background:#0b93bd; color:#fff; font:800 11px 'Nunito','Segoe UI',sans-serif; text-transform:uppercase; cursor:pointer; text-shadow:0 2px 0 rgba(0,0,0,0.25); box-shadow:inset 0 2px 0 rgba(255,255,255,0.3), 0 3px 0 rgba(0,0,0,0.18); }
+        .chw-consent button.yes { background:#13ba65; border-color:#046306; }
+        .chw-consent button:hover { filter:brightness(1.1); }
         @keyframes chw-pop { from { opacity:0; transform:scale(0.66) translateY(-4px); } to { opacity:1; transform:scale(0.72) translateY(0); } }
         .chw-pop-in { animation:chw-pop .16s ease-out both; }
     `;
@@ -645,11 +765,53 @@
         layoutRow.appendChild(layoutSelect);
         secTheme.appendChild(layoutRow);
 
+        const secShare = document.createElement('div');
+        const shareRow = document.createElement('div');
+        shareRow.className = 'mh-row';
+        shareRow.style.cursor = 'pointer';
+        const shareLabel = document.createElement('span');
+        shareLabel.className = 'mh-row-label';
+        shareLabel.textContent = 'Share my skin wins';
+        const shareCheck = document.createElement('div');
+        shareCheck.id = 'chw-share-check';
+        shareCheck.className = 'mh-check' + (getShareChoice() === 'yes' ? ' on' : '');
+        shareRow.appendChild(shareLabel);
+        shareRow.appendChild(shareCheck);
+        shareRow.onclick = () => { setShareChoice(getShareChoice() === 'yes' ? 'no' : 'yes'); refreshShareUi(); };
+        secShare.appendChild(shareRow);
+        const shareNameRow = document.createElement('div');
+        shareNameRow.className = 'mh-row';
+        const shareNameLabel = document.createElement('span');
+        shareNameLabel.className = 'mh-row-label';
+        shareNameLabel.textContent = 'Display name';
+        const shareNameIn = document.createElement('input');
+        shareNameIn.id = 'chw-share-name';
+        shareNameIn.type = 'text';
+        shareNameIn.className = 'mh-search';
+        shareNameIn.maxLength = 24;
+        shareNameIn.placeholder = 'Anonymous';
+        shareNameIn.style.maxWidth = '160px';
+        shareNameIn.value = getShareName();
+        ['keydown', 'keyup', 'keypress'].forEach(t => shareNameIn.addEventListener(t, (e) => e.stopPropagation()));
+        shareNameIn.onchange = () => setShareName(shareNameIn.value);
+        shareNameRow.appendChild(shareNameLabel);
+        shareNameRow.appendChild(shareNameIn);
+        secShare.appendChild(shareNameRow);
+        const shareNote = document.createElement('div');
+        shareNote.className = 'mh-row mh-note';
+        const shareHint = document.createElement('span');
+        shareHint.className = 'mh-hint';
+        shareHint.style.textTransform = 'none';
+        shareHint.textContent = 'Posts the item name, its tier and this name to our Discord. Nothing else is sent.';
+        shareNote.appendChild(shareHint);
+        secShare.appendChild(shareNote);
+
         paneStats = makeSplitPane([
             { title: 'Session',    sub: "Today's plays and eggs.", el: secSession },
             { title: 'Automation', sub: "Let the script open, crack and close Chick'n Winner for you.", el: secAuto },
             { title: 'Auto Reset', sub: 'Stats clear on their own every 24 hours.', el: secReset },
             { title: 'Appearance', sub: 'Theme and window style.', el: secTheme },
+            ...(webhookReady(WINS_WEBHOOK) ? [{ title: 'Community', sub: 'Post your skin wins to our Discord.', el: secShare }] : []),
         ]);
         menu.appendChild(paneStats);
 
@@ -1027,6 +1189,7 @@
             const label = tier ? name + ' · ' + tier.emoji + ' ' + tier.name + ' (' + tier.rate + ')' : name;
             stats.skins.push(name);
             addLogEntry(label, 'skin');
+            maybeShareWin(name, tier);
         });
         save();
     }, 200);
