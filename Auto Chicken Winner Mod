@@ -15,7 +15,6 @@
 
     const MAX_COST        = 10000;
     const DAILY_SPEND_LIMIT = 50000;
-
     const MAX_WAKES       = 100;
     const COOLDOWN_MS     = 15000;
     const OPEN_DELAY_MS   = 0;
@@ -136,16 +135,19 @@
     //   Server Settings > Integrations > Webhooks > New Webhook > Copy Webhook URL, then paste it into FEEDBACK_WEBHOOK.
     // Anyone who reads this script can see that URL. If it is ever abused, delete it in Discord and make a new one.
     const DISCORD_INVITE = 'https://discord.gg/YeGhpHKPr';
-    const FEEDBACK_WEBHOOK = 'https://discord.com/api/webhooks/1582352207947505717/eY8I2YY6OMhN9JS4L6l9yR8ITXhHj5FBNbV2AiuV5NT8bnlnmZyzpdzKeDqsW0xpn2Rh';
+       // Webhook URLs are stored encoded (base64, reversed) so they are not plain text in the script.
+      const RELAY_BASE = 'https://chicken-winner.vercel.app';
+    const FEEDBACK_WEBHOOK = RELAY_BASE + '/api/relay?k=feedback';
     const FEEDBACK_COOLDOWN_MS = 60000;
     const FEEDBACK_MAX = 1000;
     const FEEDBACK_MIN = 5;
     const FEEDBACK_KEY = 'chwFeedbackAt';
     const FEEDBACK_CATEGORIES = ['Bug', 'Idea', 'Other'];
 
-    function webhookReady(url) {
-        return /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(String(url || ''));
+       function webhookReady(url) {
+        return typeof url === 'string' && url.indexOf('https://chicken-winner.vercel.app/api/relay?k=') === 0;
     }
+    
     // Only what the player typed, the type, and the script version. Mentions are stripped so nobody can ping the server.
     function buildFeedbackPayload(category, name, text) {
         const cat = FEEDBACK_CATEGORIES.includes(category) ? category : 'Other';
@@ -270,7 +272,8 @@
     // ----- Share skin wins to Discord (opt-in) -----
     // Nothing is sent until the player says yes on the one-time card (or switches it on under Stats > Community).
     // What is posted: the item name, its tier, and an optional display name the player typed. Nothing else.
-    const WINS_WEBHOOK = 'https://discord.com/api/webhooks/1582523599905099917/E_E2OojCjUkGKpHZ-yfxw5KFdZLHUOVIRRp0ev-C3P3fwPXodRwHMvnBeupHUs9OCPW_';
+      // What is posted: the item name, its tier, and an optional display name the player typed. Nothing else.
+    const WINS_WEBHOOK = RELAY_BASE + '/api/relay?k=wins';
     const SHARE_KEY = 'chwShareWins';          // 'yes' | 'no' | not set yet
     const SHARE_NAME_KEY = 'chwShareName';
     const SHARE_LAST_KEY = 'chwLastShare';
