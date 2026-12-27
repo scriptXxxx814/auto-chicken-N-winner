@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Auto Chicken Winner Mod
 // @namespace    http://tampermonkey.net/
-// @version      6.5
-// @description  Auto Chicken Winner Mod - Mega Hack v9 style UI + Match History Stats Mod
+// @version      6.6
+// @description  Auto Chicken Winner Mod - menu with stats, sound mods, weapon recolor and custom particles, plus Match History
 // @match        *://shellshock.io/*
 // @match        *://*.shellshock.io/*
 // @match        *://shellshockers.*/*
@@ -10,11 +10,714 @@
 // @run-at       document-start
 // ==/UserScript==
 
+// ===== SKIN MODS ENGINE: weapon recolor + custom particles =====
+// Runs first, before the game starts. It changes how the game loads weapon models and the particle image
+// (visual only, on this computer). The Mods tab below controls it through window.chwReskin.
+(function () {
+  'use strict';
+  try {
+  const W = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window;
+  const WORKER_PARTS = []; // code that runs inside the engine worker, before the game
+
+  // ── Logs ──
+  const LG = { recolor: true };
+  const lgWarn = (...a) => { if (LG.recolor) console.warn(...a); };
+
+  // ── Weapon recolor: config ──
+  const RC_KEY = 'recolorArmas.v1';
+  const RC = { v: 2, on: false, map: {} };
+  try {
+    const o = JSON.parse(localStorage.getItem(RC_KEY) || '{}');
+    if (o.map && typeof o.map === 'object') RC.map = o.map;
+    if (o.v === 2) RC.on = o.on === true;
+  } catch (e) {}
+  const rcStore = () => {
+    try {
+      localStorage.setItem(RC_KEY, JSON.stringify(RC));
+    } catch (e) {}
+  };
+
+  // ── Weapon recolor: engine patch (installed in page and in game worker) ──
+  function rcInstall(cfg, root) {
+    if (root.__chwRecolor) return;            // already installed (a second copy of this script)
+    root.__chwRecolor = true;
+    const MODEL = /\/(?:items\/([A-Za-z0-9_]+)|models\/(gun_[A-Za-z0-9_]+))\.glb/;
+    const clamp = (v) => Math.min(1, Math.max(0, v));
+    const toLin = (v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('shellmod-recolor') : null;
+    const toSrgb = (v) => (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
+    // Groups almost equal tones so the list of colors stays short.
+    const keyOf = (rgb) =>
+      '#' +
+      rgb
+        .map((v) => Math.round(clamp(v) * 15) * 17)
+        .map((v) => v.toString(16).padStart(2, '0'))
+        .join('');
+
+    function makeColor(name, seen) {
+      return (r, g, b, linear) => {
+        const key = keyOf(linear ? [r, g, b].map(toSrgb) : [r, g, b]);
+        seen.set(key, (seen.get(key) || 0) + 1);
+        const to = (cfg.map[name] || {})[key];
+        if (!to) return [r, g, b];
+        const n = parseInt(to.slice(1), 16);
+        return [n >> 16, (n >> 8) & 255, n & 255].map((v) => (linear ? toLin(v / 255) : v / 255));
+      };
+    }
+
+    function parse(bytes) {
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (dv.getUint32(0, true) !== 0x46546c67) throw new Error('no es GLB');
+      const jsonLen = dv.getUint32(12, true);
+      const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLen)));
+      const at = 20 + jsonLen;
+      const bin =
+        at + 8 <= bytes.length ? bytes.slice(at + 8, at + 8 + dv.getUint32(at, true)) : new Uint8Array(0);
+      return { json, bin };
+    }
+
+    function build(json, bin) {
+      let text = new TextEncoder().encode(JSON.stringify(json));
+      const jl = Math.ceil(text.length / 4) * 4,
+        bl = Math.ceil(bin.length / 4) * 4;
+      const out = new Uint8Array(12 + 8 + jl + (bl ? 8 + bl : 0));
+      const dv = new DataView(out.buffer);
+      [0x46546c67, 2, out.length, jl, 0x4e4f534a].forEach((v, i) => dv.setUint32(i * 4, v, true));
+      out.fill(32, 20, 20 + jl);
+      out.set(text, 20);
+      if (bl) {
+        dv.setUint32(20 + jl, bl, true);
+        dv.setUint32(24 + jl, 0x004e4942, true);
+        out.set(bin, 28 + jl);
+      }
+      return out;
+    }
+
+    function paintVertices(json, bin, color) {
+      const done = new Set();
+      const dv = new DataView(bin.buffer);
+      const TYPES = { 5126: [4, 1], 5121: [1, 255], 5123: [2, 65535] };
+      for (const mesh of json.meshes || [])
+        for (const prim of mesh.primitives) {
+          const id = prim.attributes.COLOR_0;
+          if (id === undefined || done.has(id)) continue;
+          const acc = json.accessors[id],
+            view = json.bufferViews[acc.bufferView];
+          const type = TYPES[acc.componentType];
+          if (!view || !type || view.extensions) continue;
+          const [size, max] = type;
+          const stride = view.byteStride || size * (acc.type === 'VEC4' ? 4 : 3);
+          const start = (view.byteOffset || 0) + (acc.byteOffset || 0);
+          const get = (o) =>
+            size === 4
+              ? dv.getFloat32(o, true)
+              : size === 2
+                ? dv.getUint16(o, true) / max
+                : dv.getUint8(o) / max;
+          const set = (o, v) =>
+            size === 4
+              ? dv.setFloat32(o, v, true)
+              : size === 2
+                ? dv.setUint16(o, Math.round(v * max), true)
+                : dv.setUint8(o, Math.round(v * max));
+          for (let i = 0; i < acc.count; i++) {
+            const o = start + i * stride;
+            const c = color(get(o), get(o + size), get(o + 2 * size), true);
+            c.forEach((v, k) => set(o + k * size, v));
+          }
+          done.add(id);
+        }
+      return done.size;
+    }
+
+    // Parts whose color comes only from the material (no vertex colors, no texture), and the lights.
+    function paintMaterials(json, color) {
+      const plain = new Set(),
+        covered = new Set(),
+        used = new Set();
+      for (const mesh of json.meshes || [])
+        for (const prim of mesh.primitives) {
+          if (prim.material === undefined) continue;
+          used.add(prim.material);
+          (prim.attributes.COLOR_0 === undefined ? plain : covered).add(prim.material);
+        }
+      let count = 0;
+      for (const i of used) {
+        const m = json.materials[i];
+        const pbr = m.pbrMetallicRoughness || (m.pbrMetallicRoughness = {});
+        if (plain.has(i) && !covered.has(i) && !pbr.baseColorTexture) {
+          const f = pbr.baseColorFactor || [1, 1, 1, 1];
+          pbr.baseColorFactor = [...color(f[0], f[1], f[2], true), f[3]];
+          count++;
+        }
+        const em = m.emissiveFactor;
+        if (em && !m.emissiveTexture && em.some((v) => v > 0)) {
+          m.emissiveFactor = color(em[0], em[1], em[2], true);
+          count++;
+        }
+      }
+      return count;
+    }
+
+    async function paintImages(json, bin, color) {
+      let count = 0;
+      if (typeof OffscreenCanvas !== 'function') return { bin, count };
+      for (const img of json.images || []) {
+        const view = json.bufferViews && json.bufferViews[img.bufferView];
+        if (!view) continue;
+        try {
+          const from = view.byteOffset || 0;
+          const bmp = await createImageBitmap(
+            new Blob([bin.slice(from, from + view.byteLength)], { type: img.mimeType }),
+            { premultiplyAlpha: 'none' },
+          );
+          const cv = new OffscreenCanvas(bmp.width, bmp.height);
+          const ctx = cv.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(bmp, 0, 0);
+          const data = ctx.getImageData(0, 0, cv.width, cv.height),
+            p = data.data;
+          for (let i = 0; i < p.length; i += 4) {
+            const c = color(p[i] / 255, p[i + 1] / 255, p[i + 2] / 255, false);
+            p[i] = c[0] * 255;
+            p[i + 1] = c[1] * 255;
+            p[i + 2] = c[2] * 255;
+          }
+          ctx.putImageData(data, 0, 0);
+          const png = new Uint8Array(await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer());
+          const offset = Math.ceil(bin.length / 4) * 4;
+          const next = new Uint8Array(offset + png.length);
+          next.set(bin);
+          next.set(png, offset);
+          bin = next;
+          view.byteOffset = offset;
+          view.byteLength = png.length;
+          img.mimeType = 'image/png';
+          json.buffers[0].byteLength = bin.length;
+          count++;
+        } catch (e) {
+          cfg.log !== false && console.warn('[Recolor] textura', e);
+        }
+      }
+      return { bin, count };
+    }
+
+    async function recolor(bytes, name) {
+      const glb = parse(bytes),
+        json = glb.json,
+        seen = new Map(),
+        color = makeColor(name, seen);
+      const verts = paintVertices(json, glb.bin, color);
+      const tex = await paintImages(json, glb.bin, color);
+      const mats = paintMaterials(json, color);
+      cfg.log !== false &&
+        console.log('[Recolor]', name, {
+          vertices: verts,
+          texturas: tex.count,
+          materiales: mats,
+          extensiones: json.extensionsUsed || [],
+        });
+      if (channel)
+        channel.postMessage({
+          gun: name,
+          colors: [...seen]
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 48)
+            .map((c) => c[0]),
+        });
+      return build(json, tex.bin);
+    }
+
+    // Files saved in the browser; both the page and the worker read them.
+    function db(op, key, value) {
+      if (!self.indexedDB) return Promise.resolve(undefined);
+      return new Promise((ok, fail) => {
+        const open = indexedDB.open('shellmod-modelos', 1);
+        open.onupgradeneeded = () => open.result.createObjectStore('m');
+        open.onerror = () => fail(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction('m', op === 'get' ? 'readonly' : 'readwrite');
+          const store = tx.objectStore('m');
+          const req = op === 'put' ? store.put(value, key) : store[op](key);
+          tx.oncomplete = () => {
+            open.result.close();
+            ok(req.result);
+          };
+          tx.onabort = () => {
+            open.result.close();
+            fail(tx.error);
+          };
+        };
+      });
+    }
+
+    // Graft: puts the shape of a simple model (a hat) on the structure of the original weapon.
+    function adapt(origBytes, donorBytes) {
+      const SIZE = { 5121: 1, 5123: 2, 5125: 4, 5126: 4 },
+        N = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
+      const CTOR = { 5121: Uint8Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
+      const read = (glb, id) => {
+        const a = glb.json.accessors[id],
+          v = glb.json.bufferViews[a.bufferView];
+        if (!v || v.extensions) throw new Error('modelo comprimido');
+        const n = N[a.type],
+          size = SIZE[a.componentType];
+        const dv = new DataView(glb.bin.buffer),
+          start = (v.byteOffset || 0) + (a.byteOffset || 0);
+        const get = { 5121: 'getUint8', 5123: 'getUint16', 5125: 'getUint32', 5126: 'getFloat32' }[
+          a.componentType
+        ];
+        return Array.from({ length: a.count }, (_, i) =>
+          Array.from({ length: n }, (_, k) =>
+            dv[get](start + i * (v.byteStride || n * size) + k * size, true),
+          ),
+        );
+      };
+      const orig = parse(origBytes),
+        donor = parse(donorBytes);
+      const to = orig.json.meshes[0].primitives[0],
+        from = donor.json.meshes[0].primitives[0];
+      if (to.attributes.JOINTS_0 === undefined || from.attributes.JOINTS_0 !== undefined) return donorBytes;
+
+      // Extra data is copied from the most common vertex of the weapon (its main body).
+      const extra = Object.keys(to.attributes).filter((k) => !['POSITION', 'NORMAL', 'COLOR_0'].includes(k));
+      const columns = extra.map((k) => read(orig, to.attributes[k]));
+      const tally = new Map();
+      columns[0].forEach((_, i) => {
+        const key = JSON.stringify(columns.map((c) => c[i]));
+        tally.set(key, (tally.get(key) || 0) + 1);
+      });
+      const common = JSON.parse([...tally].sort((a, b) => b[1] - a[1])[0][0]);
+
+      const pos = read(donor, from.attributes.POSITION),
+        target = read(orig, to.attributes.POSITION);
+      const box = (list) =>
+        [0, 1, 2].map((k) =>
+          list.reduce((m, p) => [Math.min(m[0], p[k]), Math.max(m[1], p[k])], [Infinity, -Infinity]),
+        );
+      const a = box(pos),
+        b = box(target);
+      const longest = (bx) => Math.max(...bx.map((m) => m[1] - m[0]));
+      const scale = (0.75 * longest(b)) / longest(a);
+      const moved = pos.map((p) =>
+        p.map((v, k) => (v - (a[k][0] + a[k][1]) / 2) * scale + (b[k][0] + b[k][1]) / 2),
+      );
+
+      const json = {
+        asset: orig.json.asset,
+        scene: 0,
+        scenes: orig.json.scenes,
+        nodes: orig.json.nodes,
+        meshes: [{ name: orig.json.meshes[0].name, primitives: [{ attributes: {}, mode: 4 }] }],
+        accessors: [],
+        bufferViews: [],
+        buffers: [{ byteLength: 0 }],
+      };
+      const chunks = [];
+      let length = 0;
+      const add = (rows, type, componentType, normalized) => {
+        const data = new Uint8Array(new CTOR[componentType](rows.flat()).buffer);
+        json.bufferViews.push({ buffer: 0, byteOffset: length, byteLength: data.length });
+        const acc = { bufferView: json.bufferViews.length - 1, componentType, count: rows.length, type };
+        if (normalized) acc.normalized = true;
+        chunks.push([length, data]);
+        length += Math.ceil(data.length / 4) * 4;
+        return json.accessors.push(acc) - 1;
+      };
+      const prim = json.meshes[0].primitives[0],
+        at = prim.attributes;
+      at.POSITION = add(moved, 'VEC3', 5126);
+      const bounds = box(moved);
+      json.accessors[at.POSITION].min = bounds.map((m) => m[0]);
+      json.accessors[at.POSITION].max = bounds.map((m) => m[1]);
+      at.NORMAL = add(
+        from.attributes.NORMAL === undefined
+          ? moved.map(() => [0, 1, 0])
+          : read(donor, from.attributes.NORMAL),
+        'VEC3',
+        5126,
+      );
+      const colorTo = orig.json.accessors[to.attributes.COLOR_0];
+      const maxOf = (t) => (t === 5126 ? 1 : t === 5121 ? 255 : 65535);
+      let colors = moved.map(() => [1, 1, 1, 1]);
+      if (from.attributes.COLOR_0 !== undefined) {
+        const max = maxOf(donor.json.accessors[from.attributes.COLOR_0].componentType);
+        colors = read(donor, from.attributes.COLOR_0).map((c) => [
+          c[0] / max,
+          c[1] / max,
+          c[2] / max,
+          c.length > 3 ? c[3] / max : 1,
+        ]);
+      }
+      const max = maxOf(colorTo.componentType);
+      at.COLOR_0 = add(
+        colors.map((c) => c.map((v) => (max === 1 ? v : Math.round(v * max)))),
+        'VEC4',
+        colorTo.componentType,
+        max !== 1,
+      );
+      extra.forEach((k, i) => {
+        const acc = orig.json.accessors[to.attributes[k]];
+        at[k] = add(
+          moved.map(() => common[i]),
+          acc.type,
+          acc.componentType,
+          acc.normalized,
+        );
+      });
+      const index = from.indices === undefined ? moved.map((_, i) => [i]) : read(donor, from.indices);
+      prim.indices = add(index, 'SCALAR', moved.length > 65535 ? 5125 : 5123);
+      const bin = new Uint8Array(length);
+      chunks.forEach(([offset, data]) => bin.set(data, offset));
+      json.buffers[0].byteLength = length;
+      return build(json, bin);
+    }
+
+    const original = root.fetch;
+    root.fetch = async function (input, init) {
+      const res = await original.call(this, input, init);
+      const url = String((input && input.url) || input);
+      const hit = MODEL.exec(url);
+      if (!hit || !res.ok) return res;
+      const name = hit[1] || hit[2];
+      if (channel) channel.postMessage({ gun: name });
+      const reply = (body) =>
+        new Response(body, { status: 200, headers: { 'Content-Type': 'model/gltf-binary' } });
+      let bytes, custom;
+      try {
+        bytes = new Uint8Array(await res.clone().arrayBuffer());
+        db('put', 'orig:' + name, bytes).catch(() => {});
+        custom = await db('get', 'swap:' + name).catch(() => undefined);
+        if (custom) {
+          bytes = new Uint8Array(custom);
+          cfg.log !== false && console.log('[Recolor] modelo propio en', name);
+        }
+        if (cfg.on) return reply(await recolor(bytes, name));
+      } catch (e) {
+        cfg.log !== false && console.warn('[Recolor] no se pudo modificar', name, e);
+      }
+      return custom ? reply(bytes) : res;
+    };
+    db.adapt = adapt;
+    return db;
+  }
+
+  let pageDb = null;   // the page's handle on the saved model files (used by the live preview)
+  (function installRecolor() {
+    RC.log = LG.recolor;
+    const payload = '(' + rcInstall.toString() + ')(' + JSON.stringify(RC) + ',self)';
+    try {
+      pageDb = (W.eval || eval)(payload);
+    } catch (e) {
+      lgWarn('recolor', '[recolor] page patch failed, using direct', e);
+      try {
+        pageDb = rcInstall(RC, W);
+      } catch (e2) {
+        lgWarn('recolor', '[recolor]', e2);
+      }
+    }
+    WORKER_PARTS.push(payload + ';\n');
+  })();
+
+  // ── Custom particles: patch of the particle atlas (page + engine worker) ──
+  const HM_KEY = 'humoCustomCfg';
+  const HM_DEF = {
+    on: false,
+    mode: 'tint',
+    all: true,
+    regions: [],
+    color: [255, 60, 200],
+    gain: 1.15,
+    alphaMul: 1,
+    image: null,
+    imageId: 0,
+    imageMode: 'replace',
+    fill: [255, 140, 180],
+    tintImage: false,
+    zoom: 1,
+  };
+  const HM = (() => {
+    try {
+      return Object.assign({}, HM_DEF, JSON.parse(localStorage.getItem(HM_KEY) || '{}'));
+    } catch (e) {
+      return Object.assign({}, HM_DEF);
+    }
+  })();
+  HM.log = LG.recolor;
+  function hmInstall(C) {
+    if (self.__atlasPatched) return;
+    self.__atlasPatched = true;
+    const say = (...a) => {
+      if (C.log !== false) console.log(...a);
+    };
+    say('[humo-custom] atlas patch active on', typeof document === 'undefined' ? 'WORKER' : 'PAGE');
+    const origFetch = self.fetch.bind(self);
+    const cache = { id: -1, bmp: null };
+    try {
+      const bc = new BroadcastChannel('humo-custom');
+      bc.onmessage = (e) => {
+        if (e.data && typeof e.data === 'object') Object.assign(C, e.data);
+      };
+    } catch (e) {}
+    async function getImage(C) {
+      if (!C.image) return null;
+      if (cache.id !== C.imageId || !cache.bmp) {
+        const [head, b64] = C.image.split(',');
+        const bin = atob(b64);
+        const u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        cache.bmp = await createImageBitmap(new Blob([u8], { type: head.slice(5).split(';')[0] }));
+        cache.id = C.imageId;
+      }
+      return cache.bmp;
+    }
+    // Box of each figure in the atlas (groups of visible pixels that touch)
+    function findShapes(d, W, H) {
+      const seen = new Uint8Array(W * H),
+        stack = [],
+        out = [];
+      const visit = (p) => {
+        if (!seen[p] && d[p * 4 + 3] > 8) {
+          seen[p] = 1;
+          stack.push(p);
+        }
+      };
+      for (let start = 0; start < W * H; start++) {
+        visit(start);
+        if (!stack.length) continue;
+        let x0 = W,
+          y0 = H,
+          x1 = 0,
+          y1 = 0;
+        while (stack.length) {
+          const p = stack.pop(),
+            x = p % W,
+            y = (p - x) / W;
+          x0 = Math.min(x0, x);
+          y0 = Math.min(y0, y);
+          x1 = Math.max(x1, x);
+          y1 = Math.max(y1, y);
+          if (x > 0) visit(p - 1);
+          if (x < W - 1) visit(p + 1);
+          if (y > 0) visit(p - W);
+          if (y < H - 1) visit(p + W);
+        }
+        out.push([x0, y0, x1 - x0 + 1, y1 - y0 + 1]);
+      }
+      // join boxes that overlap (loose pieces of the same figure)
+      for (let i = 0; i < out.length; i++)
+        for (let j = i + 1; j < out.length; j++) {
+          const a = out[i],
+            b = out[j];
+          if (a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]) {
+            const x = Math.min(a[0], b[0]),
+              y = Math.min(a[1], b[1]);
+            out[i] = [x, y, Math.max(a[0] + a[2], b[0] + b[2]) - x, Math.max(a[1] + a[3], b[1] + b[3]) - y];
+            out.splice(j, 1);
+            j = i;
+          }
+        }
+      return out;
+    }
+    async function modifyAtlas(res, C) {
+      const bmp = await createImageBitmap(await res.blob(), { premultiplyAlpha: 'none' });
+      const W = bmp.width,
+        H = bmp.height;
+      const cv = new OffscreenCanvas(W, H);
+      const ctx = cv.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(bmp, 0, 0);
+      const img = C.mode === 'image' ? await getImage(C) : null;
+      let rects = C.regions || [];
+      if (C.mode === 'tint' && C.all) rects = [[0, 0, W, H]];
+      // without marked regions, the image replaces all figures
+      if (C.mode === 'image' && img && !rects.length) rects = findShapes(ctx.getImageData(0, 0, W, H).data, W, H);
+      const [cr, cg, cb] = C.color;
+      for (let [x, y, w, h] of rects) {
+        x = Math.max(0, Math.min(W - 1, Math.round(x)));
+        y = Math.max(0, Math.min(H - 1, Math.round(y)));
+        w = Math.max(1, Math.min(W - x, Math.round(w)));
+        h = Math.max(1, Math.min(H - y, Math.round(h)));
+        const dst = ctx.getImageData(x, y, w, h);
+        const d = dst.data;
+        if (C.mode === 'image') {
+          if (!img) continue;
+          const tmp = new OffscreenCanvas(w, h);
+          const tctx = tmp.getContext('2d', { willReadFrequently: true });
+          if (C.imageMode === 'replace') {
+            // centered and not stretched
+            const k = Math.min(w / img.width, h / img.height),
+              iw = img.width * k,
+              ih = img.height * k;
+            tctx.drawImage(img, (w - iw) / 2, (h - ih) / 2, iw, ih);
+          } else tctx.drawImage(img, 0, 0, w, h);
+          const s = tctx.getImageData(0, 0, w, h).data;
+          for (let i = 0; i < d.length; i += 4) {
+            let r = s[i],
+              g = s[i + 1],
+              b = s[i + 2];
+            if (C.tintImage) {
+              r = ((r * cr) / 255) * C.gain;
+              g = ((g * cg) / 255) * C.gain;
+              b = ((b * cb) / 255) * C.gain;
+            }
+            if (C.imageMode === 'replace') {
+              // full replacement: color and transparency come only from your image
+              d[i] = Math.min(255, r);
+              d[i + 1] = Math.min(255, g);
+              d[i + 2] = Math.min(255, b);
+              d[i + 3] = s[i + 3];
+            } else {
+              const k = s[i + 3] / 255;
+              d[i] = Math.min(255, r * k + d[i] * (1 - k));
+              d[i + 1] = Math.min(255, g * k + d[i + 1] * (1 - k));
+              d[i + 2] = Math.min(255, b * k + d[i + 2] * (1 - k));
+            }
+          }
+        } else {
+          for (let i = 0; i < d.length; i += 4) {
+            const a = d[i + 3];
+            if (!a) continue;
+            const lum = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255;
+            d[i] = Math.min(255, lum * cr * C.gain);
+            d[i + 1] = Math.min(255, lum * cg * C.gain);
+            d[i + 2] = Math.min(255, lum * cb * C.gain);
+          }
+        }
+        ctx.putImageData(dst, x, y);
+      }
+      const out = await cv.convertToBlob({ type: 'image/png' });
+      return new Response(out, { status: 200, headers: { 'Content-Type': 'image/png' } });
+    }
+    self.__humoModify = modifyAtlas;
+    // Memoized result: calculated once per configuration
+    const memo = { key: '', promise: null };
+    const keyOf = (C) =>
+      JSON.stringify([
+        C.mode,
+        C.all,
+        C.regions,
+        C.color,
+        C.gain,
+        C.alphaMul,
+        C.imageId,
+        C.imageMode,
+        C.tintImage,
+        C.fill,
+      ]);
+    self.fetch = function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (!C.on || !/\/img\/particles\.webp(\?|$)/.test(url) || url.includes('humoRaw'))
+        return origFetch(input, init);
+      const fallback = (why) => {
+        console.warn('[humo-custom] original atlas (not changed):', why);
+        return origFetch(input, init);
+      };
+      const key = keyOf(C);
+      if (memo.key !== key || !memo.promise) {
+        memo.key = key;
+        memo.promise = (async () => {
+          const res = await origFetch(input, init);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const t0 = Date.now();
+          const out = await modifyAtlas(res, C);
+          const blob = await out.blob();
+          say('[humo-custom] atlas changed in', Date.now() - t0, 'ms');
+          return blob;
+        })();
+        memo.promise.catch(() => {
+          if (memo.key === key) memo.promise = null;
+        });
+      }
+      const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000));
+      return Promise.race([memo.promise, timeout]).then(
+        (blob) => new Response(blob, { status: 200, headers: { 'Content-Type': 'image/png' } }),
+        (e) => fallback(e && e.message),
+      );
+    };
+  }
+  (function installHumo() {
+    const payload = '(' + hmInstall.toString() + ')(' + JSON.stringify(HM) + ');';
+    try {
+      (W.eval || eval)(payload);
+    } catch (e) {
+      lgWarn('recolor', '[humo] page patch failed', e);
+    }
+    WORKER_PARTS.push(payload + '\n');
+  })();
+
+  // One Worker wrapper for all patches (recolor + particles)
+  (function installWorkerProxy() {
+    if (!WORKER_PARTS.length) return;
+    const Orig = W.Worker;
+    if (!Orig || Orig.__chwWrapped) return;
+    const all = WORKER_PARTS.join('\n'),
+      payloadUrl = URL.createObjectURL(new Blob([all], { type: 'text/javascript' }));
+    W.Worker = new Proxy(Orig, {
+      construct(T, args) {
+        const isEngine = /\/rust\/worker\.js/.test(String(args[0]));
+        try {
+          const abs = new URL(String(args[0]), W.location.href);
+          if (abs.origin === W.location.origin) {
+            const wasModule = !!(args[1] && args[1].type === 'module');
+            const mod = wasModule && !isEngine; // engine runs as classic, so self.engine stays reachable
+            if (isEngine) args[1] = Object.assign({}, args[1], { type: 'classic' });
+            const boot = mod
+              ? 'import ' + JSON.stringify(payloadUrl) + ';\nimport ' + JSON.stringify(abs.href) + ';'
+              : all + '\nimportScripts(' + JSON.stringify(abs.href) + ');';
+            args[0] = URL.createObjectURL(new Blob([boot], { type: 'text/javascript' }));
+          }
+        } catch (e) {
+          lgWarn('recolor', '[worker] could not wrap the worker', e);
+        }
+        return Reflect.construct(T, args);
+      },
+    });
+    try { Orig.__chwWrapped = true; } catch (e) {}
+  })();
+
+  // ── Hand-off to the Mods tab (the menu reads and edits the settings here) ──
+  const guns = { list: [], colors: new Map(), listeners: [] };
+  try {
+    const chan = new BroadcastChannel('shellmod-recolor');
+    chan.onmessage = (e) => {
+      const d = e.data || {};
+      if (typeof d.gun !== 'string' || !/^[A-Za-z0-9_]+$/.test(d.gun)) return;
+      if (!guns.list.includes(d.gun)) guns.list.push(d.gun);
+      if (Array.isArray(d.colors)) guns.colors.set(d.gun, d.colors.filter((c) => /^#[0-9a-f]{6}$/i.test(c)));
+      guns.listeners.forEach((fn) => { try { fn(); } catch (err) {} });
+    };
+  } catch (e) {}
+  let humoChan = null;
+  W.chwReskin = {
+    RC, HM, guns,
+    // The original (unrecoloured) model file the game last loaded for a weapon, or undefined if there is none yet
+    getOriginal(name) {
+      try {
+        if (typeof pageDb !== 'function' || !/^[A-Za-z0-9_]+$/.test(String(name))) return Promise.resolve(undefined);
+        return Promise.resolve(pageDb('get', 'orig:' + name)).then((v) => (v ? new Uint8Array(v) : undefined), () => undefined);
+      } catch (e) { return Promise.resolve(undefined); }
+    },
+    saveRecolor: rcStore,
+    saveParticles() {
+      HM.all = true;
+      try { localStorage.setItem(HM_KEY, JSON.stringify(HM)); } catch (e) { return false; }
+      try { humoChan = humoChan || new BroadcastChannel('humo-custom'); humoChan.postMessage(HM); } catch (e) {}
+      return true;
+    },
+  };
+  } catch (err) {
+    console.warn('[CHW] The skin mods could not start:', err);
+  }
+})();
+// ===== END SKIN MODS ENGINE =====
+
+
 (function () {
     'use strict';
 
     const MAX_COST        = 10000;
     const DAILY_SPEND_LIMIT = 50000;
+
     const MAX_WAKES       = 100;
     const COOLDOWN_MS     = 15000;
     const OPEN_DELAY_MS   = 0;
@@ -24,7 +727,7 @@
     const CLOSE_TEXT      = 'cluck yeah';
     const MAX_LOG         = 100;
     const DEBUG           = true;
-    const CURRENT_VERSION = '6.4';
+    const CURRENT_VERSION = '6.6';
     const RAW_URL = 'https://raw.githubusercontent.com/scriptXxxx814/auto-chicken-N-winner/refs/heads/main/Auto%20Chicken%20Winner%20Mod';
 
     const STORE_KEY  = 'chwStats_v2';
@@ -131,12 +834,11 @@
     }
 
     // ===== FEEDBACK + POP-UP HELPERS =====
-    // Feedback is posted to a Discord channel through a webhook. To set it up in Discord:
-    //   Server Settings > Integrations > Webhooks > New Webhook > Copy Webhook URL, then paste it into FEEDBACK_WEBHOOK.
-    // Anyone who reads this script can see that URL. If it is ever abused, delete it in Discord and make a new one.
+    // Feedback, skin wins and public game codes go to your Discord through your own relay (a small server on Vercel),
+    // so no Discord webhook URL is stored in this script. The relay turns the "k=" name into the real webhook,
+    // so it needs three keys: feedback, wins and games.
     const DISCORD_INVITE = 'https://discord.gg/YeGhpHKPr';
-       // Webhook URLs are stored encoded (base64, reversed) so they are not plain text in the script.
-      const RELAY_BASE = 'https://chicken-winner.vercel.app';
+    const RELAY_BASE = 'https://chicken-winner.vercel.app';
     const FEEDBACK_WEBHOOK = RELAY_BASE + '/api/relay?k=feedback';
     const FEEDBACK_COOLDOWN_MS = 60000;
     const FEEDBACK_MAX = 1000;
@@ -144,10 +846,9 @@
     const FEEDBACK_KEY = 'chwFeedbackAt';
     const FEEDBACK_CATEGORIES = ['Bug', 'Idea', 'Other'];
 
-       function webhookReady(url) {
-        return typeof url === 'string' && url.indexOf('https://chicken-winner.vercel.app/api/relay?k=') === 0;
+    function webhookReady(url) {
+        return typeof url === 'string' && url.indexOf(RELAY_BASE + '/api/relay?k=') === 0;
     }
-    
     // Only what the player typed, the type, and the script version. Mentions are stripped so nobody can ping the server.
     function buildFeedbackPayload(category, name, text) {
         const cat = FEEDBACK_CATEGORIES.includes(category) ? category : 'Other';
@@ -272,7 +973,6 @@
     // ----- Share skin wins to Discord (opt-in) -----
     // Nothing is sent until the player says yes on the one-time card (or switches it on under Stats > Community).
     // What is posted: the item name, its tier, and an optional display name the player typed. Nothing else.
-      // What is posted: the item name, its tier, and an optional display name the player typed. Nothing else.
     const WINS_WEBHOOK = RELAY_BASE + '/api/relay?k=wins';
     const SHARE_KEY = 'chwShareWins';          // 'yes' | 'no' | not set yet
     const SHARE_NAME_KEY = 'chwShareName';
@@ -289,6 +989,8 @@
     function refreshShareUi() {
         const c = document.getElementById('chw-share-check');
         if (c) c.className = 'mh-check' + (getShareChoice() === 'yes' ? ' on' : '');
+        const g = document.getElementById('chw-share-games-check');
+        if (g) g.className = 'mh-check' + (getGamesChoice() === 'yes' ? ' on' : '');
         const n = document.getElementById('chw-share-name');
         if (n) n.value = getShareName();
     }
@@ -354,15 +1056,42 @@
         if (pendingWins.length < 3) pendingWins.push({ item, tier });
         askShareConsent();
     }
+    // Which sharing questions still have no answer (only for features that have a webhook)
+    function undecidedFeatures() {
+        const out = [];
+        if (webhookReady(WINS_WEBHOOK) && getShareChoice() === '') out.push('wins');
+        if (webhookReady(GAMES_WEBHOOK) && getGamesChoice() === '') out.push('games');
+        return out;
+    }
+    let consentTimer = 0;
     function askShareConsent() {
         if (document.getElementById('chw-consent')) return;
+        if (document.pointerLockElement) {          // never in the middle of a match: ask once the mouse is free
+            if (!consentTimer) consentTimer = setTimeout(() => { consentTimer = 0; askShareConsent(); }, 1500);
+            return;
+        }
+        const todo = undecidedFeatures();
+        if (!todo.length) return;
         const mk = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
         const first = pendingWins[0];
         const card = mk('div', 'chw-consent');
         card.id = 'chw-consent';
-        card.appendChild(mk('h4', '', 'Share your skin wins?'));
-        card.appendChild(mk('p', '', (first ? 'You just won ' + first.item + '. ' : '') +
-            'Post your skin wins to our Discord? Only the item name, its tier and the name below are sent. You can change this any time under Stats > Community.'));
+        card.appendChild(mk('h4', '', 'Share with our Discord?'));
+        const parts = [];
+        if (todo.includes('wins')) parts.push('Skin wins: the item name and its tier.');
+        if (todo.includes('games')) parts.push('Public games: the game code, map and mode. Private games are never shared.');
+        card.appendChild(mk('p', '', (first && todo.includes('wins') ? 'You just won ' + first.item + '. ' : '') + parts.join(' ') +
+            ' Plus the name below, if you add one. Nothing else is sent. You can change this any time under Stats > Community.'));
+        const boxes = {};
+        todo.forEach((f) => {
+            const label = mk('label', '');
+            const box = mk('input');
+            box.type = 'checkbox'; box.checked = true;
+            label.appendChild(box);
+            label.appendChild(mk('span', '', f === 'wins' ? 'Share my skin wins' : 'Share public game codes'));
+            boxes[f] = box;
+            card.appendChild(label);
+        });
         const nameIn = mk('input');
         nameIn.type = 'text'; nameIn.maxLength = 24; nameIn.placeholder = 'Display name (optional)'; nameIn.value = getShareName();
         ['keydown', 'keyup', 'keypress'].forEach(t => nameIn.addEventListener(t, (e) => e.stopPropagation()));
@@ -370,16 +1099,236 @@
         const row = mk('div', 'row');
         const no = mk('button', '', 'No thanks');
         const yes = mk('button', 'yes', 'Yes, share');
-        no.onclick = () => { setShareChoice('no'); pendingWins.length = 0; card.remove(); refreshShareUi(); };
+        no.onclick = () => {
+            todo.forEach((f) => (f === 'wins' ? setShareChoice : setGamesChoice)('no'));
+            pendingWins.length = 0; card.remove(); refreshShareUi();
+        };
         yes.onclick = () => {
-            setShareName(nameIn.value); setShareChoice('yes'); card.remove(); refreshShareUi();
-            pendingWins.splice(0).forEach(w => shareWin(w.item, w.tier));
-            toast('Sharing is on. You can turn it off under Stats > Community.');
+            setShareName(nameIn.value);
+            todo.forEach((f) => (f === 'wins' ? setShareChoice : setGamesChoice)(boxes[f].checked ? 'yes' : 'no'));
+            card.remove(); refreshShareUi();
+            if (getShareChoice() === 'yes') pendingWins.splice(0).forEach(w => shareWin(w.item, w.tier)); else pendingWins.length = 0;
+            toast('Saved. You can change this under Stats > Community.');
         };
         row.appendChild(no); row.appendChild(yes);
         card.appendChild(row);
         document.body.appendChild(card);
     }
+
+    // ----- Share public game codes to Discord (opt-in, public games only) -----
+    // When you join a game that the game itself says is public, its code, map and mode are posted (plus your optional
+    // display name). Private games are never posted, and neither is anything when the game does not say which it is.
+    const GAMES_WEBHOOK = RELAY_BASE + '/api/relay?k=games';
+    const SHARE_GAMES_KEY = 'chwShareGames';   // 'yes' | 'no' | not set yet
+    const GAME_LAST_KEY = 'chwLastGame';
+    const MODE_LABELS = { ffa: 'Free for All', team: 'Teams', ctf: 'Capture the Spatula', king: 'King of the Coop' };
+    const REGION_LABELS = { singapore: 'Singapore', uswest: 'US West', sydney: 'Sydney', uscentral: 'US Central', useast: 'US East', germany: 'Germany', santiago: 'Chile' };
+    function getGamesChoice() { try { const v = localStorage.getItem(SHARE_GAMES_KEY); return v === 'yes' || v === 'no' ? v : ''; } catch (e) { return ''; } }
+    function setGamesChoice(v) { try { localStorage.setItem(SHARE_GAMES_KEY, v); } catch (e) {} }
+    function gameSafe(v, n) {
+        return String(v || '').replace(/[*_`~|>\[\]()]/g, '').replace(/<@[!&]?\d+>/g, '').replace(/@(everyone|here)/gi, '@\u200b$1').replace(/\s+/g, ' ').trim().slice(0, n);
+    }
+    function buildGamePayload(info, name) {
+        const code = String(info && info.code || '');
+        if (!/^[A-Za-z0-9_-]{3,24}$/.test(code)) return null;      // anything odd is dropped, never posted
+        const map = gameSafe(info.map, 40) || 'Unknown map';
+        const mode = MODE_LABELS[info.mode] || gameSafe(info.mode, 24) || 'Unknown';
+        const region = REGION_LABELS[String(info.server || '').toLowerCase()] || gameSafe(info.server, 20) || 'Unknown';
+        return {
+            username: 'Chicken Winner Games',
+            allowed_mentions: { parse: [] },
+            embeds: [{
+                title: 'Public game · ' + map,
+                color: 0x38bdf8,
+                fields: [
+                    { name: 'Code', value: '`' + code + '`', inline: true },
+                    { name: 'Mode', value: mode, inline: true },
+                    { name: 'Region', value: region, inline: true },
+                    { name: 'Player', value: cleanName(name) || 'Anonymous', inline: true },
+                    { name: 'Join', value: 'https://shellshock.io/#' + code, inline: false },
+                ],
+                footer: { text: 'Auto Chicken Winner v' + CURRENT_VERSION },
+                timestamp: new Date().toISOString(),
+            }],
+        };
+    }
+    // ----- Reading the game directly -----
+    // The stats part of this script stands down when Better HUD is installed, so the game is read here instead.
+    let wsCode = '', wsRegion = '';
+    function noteGameSocket(url) {
+        const u = new URL(String(url), location.href);
+        const m = /\/game\/([^/?#]+)/.exec(u.pathname || '');
+        if (!m) return;
+        wsCode = m[1];
+        const host = u.hostname.toLowerCase();
+        wsRegion = Object.keys(REGION_LABELS).find((r) => host.includes(r)) || '';
+    }
+    (function watchSockets() {      // the game's address is /game/<code>; this only reads it, it never touches the traffic
+        try {
+            const Native = window.WebSocket;
+            if (typeof Native !== 'function' || Native.__chwWatched) return;
+            const Watched = new Proxy(Native, { construct(target, args, nt) { try { noteGameSocket(args[0]); } catch (e) {} return Reflect.construct(target, args, nt); } });
+            try { Native.__chwWatched = true; } catch (e) {}
+            window.WebSocket = Watched;
+        } catch (e) {}
+    })();
+    function vueData() { try { const v = window.vueApp; return (v && (v.$data || v)) || {}; } catch (e) { return {}; } }
+    function inGameNow() {
+        try { const x = window.extern; if (x && typeof x.inGame === 'boolean') return x.inGame; } catch (e) {}
+        try { const g = vueData().game; if (g && typeof g.on === 'boolean') return g.on; } catch (e) {}
+        return typeof isInGame === 'function' ? isInGame() : false;
+    }
+    const tidy = (v) => { const t = String(v || '').replace(/\s+/g, ' ').trim().slice(0, 40); return t && t === t.toUpperCase() && /[A-Z]/.test(t) ? t.toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase()) : t; };
+    const NO_MAP = /^(none|photo|menu|lobby|select|loading)/i;
+    function mapFromVue(d) {
+        try {
+            for (const p of Array.isArray(window.players) ? window.players : []) {
+                const i = p && p.gameData && p.gameData.mapIdx;
+                if (typeof i === 'number' && d.maps && d.maps[i] && d.maps[i].name) return tidy(d.maps[i].name);
+            }
+            const g = d.game || {};
+            for (const v of [g.mapName, d.gameMap, d.mapName, d.map, d.ui && d.ui.game && d.ui.game.map]) if (typeof v === 'string' && v.trim() && !NO_MAP.test(v.trim())) return tidy(v);
+        } catch (e) {}
+        return '';
+    }
+    function modeFromVue(g) { try { return typeof g.gameType === 'number' ? ['ffa', 'team', 'ctf', 'king'][g.gameType] || '' : ''; } catch (e) { return ''; } }
+    function regionFromVue(d) { try { return typeof d.currentRegionId === 'string' ? d.currentRegionId : ''; } catch (e) { return ''; } }
+    // The small Map / Server / Ping box the game shows in a match, as a last resort for the map name
+    let infoCache = { code: '', at: 0, map: '', server: '' };
+    function readInfoPanel(code) {
+        const now = Date.now();
+        if (infoCache.code === code && now - infoCache.at < 5000) return infoCache;
+        infoCache = { code, at: now, map: '', server: '' };
+        try {
+            let best = null;
+            for (const el of document.querySelectorAll('div,section,aside,ul')) {
+                const t = el.innerText;
+                if (!t || t.length > 200 || !/map/i.test(t) || !/server/i.test(t) || !/ping/i.test(t)) continue;
+                if (!best || t.length < best.length) best = t;
+            }
+            if (best) {
+                const lines = best.split(/\n+/).map((x) => x.trim()).filter(Boolean);
+                const val = (label) => { const i = lines.findIndex((l) => l.toLowerCase() === label); return i >= 0 && lines[i + 1] ? lines[i + 1] : ''; };
+                infoCache.map = tidy(val('map')); infoCache.server = val('server').toLowerCase().replace(/\s+/g, '');
+            }
+        } catch (e) {}
+        return infoCache;
+    }
+    // Only an explicit yes/no counts. Anything else is "cannot tell", and that is never shared.
+    function privacyFromVue(d, g) {
+        const bool = (o, k) => (o && typeof o[k] === 'boolean' ? o[k] : null);
+        let v = bool(g, 'isPrivate'); if (v === null) v = bool(d, 'isPrivate'); if (v === null) v = bool(g, 'private');
+        if (v !== null) return !v;
+        v = bool(g, 'isPublic'); if (v === null) v = bool(d, 'isPublic');
+        return v;
+    }
+    function readGameInfo() {
+        const info = { code: '', map: '', mode: '', server: '', live: false, isPublic: null };
+        try {
+            const s = window.ssStatsMod && window.ssStatsMod.status && window.ssStatsMod.status();
+            if (s && s.match) {
+                info.code = String(s.match.code || ''); info.map = String(s.match.map || '');
+                info.mode = String(s.match.mode || ''); info.server = String(s.match.server || ''); info.live = !!s.live;
+            }
+        } catch (e) {}
+        const d = vueData(), g = d.game || {};
+        if (!info.code) info.code = wsCode;
+        if (!info.live) info.live = !!info.code && inGameNow();
+        if (info.live) {
+            if (!info.map) info.map = mapFromVue(d) || readInfoPanel(info.code).map;
+            if (!info.mode) info.mode = modeFromVue(g);
+            if (!info.server) info.server = wsRegion || regionFromVue(d) || readInfoPanel(info.code).server;
+        }
+        info.isPublic = privacyFromVue(d, g);
+        return info;
+    }
+    // For the "Copy" button: what the game exposes about this match (names and simple values only, no player data)
+    function describeGameData() {
+        const d = vueData(), g = d.game || {};
+        const pick = (o) => {
+            const out = {};
+            try {
+                for (const k of Object.keys(o)) {
+                    if (!/priv|public|code|share|link|region|server|map|mode|type|lobby/i.test(k)) continue;
+                    const v = o[k];
+                    if (typeof v === 'boolean' || typeof v === 'number' || (typeof v === 'string' && v.length <= 80)) out[k] = v;
+                }
+            } catch (e) {}
+            return out;
+        };
+        const i = readGameInfo();
+        let gameKeys = [];
+        try { gameKeys = Object.keys(g).slice(0, 80); } catch (e) {}
+        return { detected: { code: i.code, map: i.map, mode: i.mode, server: i.server, live: i.live, isPublic: i.isPublic }, gameKeys, game: pick(g), root: pick(d) };
+    }
+    function copyGameDetails() {
+        const text = JSON.stringify(describeGameData(), null, 1);
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(() => toast('Game details copied'), () => window.prompt('Copy this:', text)); return; }
+        } catch (e) {}
+        try { window.prompt('Copy this:', text); } catch (e) {}
+    }
+    // Decides what to do about the current game. Pure: everything it needs is passed in.
+    function gameShareStep(st, info, now, choice, hookOk) {
+        const out = { st: Object.assign({ code: '', since: 0, shared: '' }, st), action: 'none', status: '' };
+        if (!info.live || !info.code) { out.st.code = ''; out.st.since = 0; out.st.shared = ''; out.status = 'Not in a game'; return out; }   // leaving forgets the game; the 30 min guard in shareGame stops quick re-posts
+        if (info.code !== out.st.code) { out.st.code = info.code; out.st.since = now; }
+        const age = now - out.st.since, tag = info.code + (info.map ? ' · ' + info.map : '') + ' · ';
+        if (age < 3000 || (!info.map && age < 8000)) { out.status = tag + 'joining…'; return out; }
+        if (info.isPublic === false) { out.status = tag + 'private game, not shared'; return out; }
+        if (info.isPublic !== true) { out.status = tag + "can't tell if it is private, not shared"; return out; }
+        if (!hookOk) { out.status = tag + 'public, sharing is not set up'; return out; }
+        if (choice === 'no') { out.status = tag + 'public, sharing is off'; return out; }
+        if (choice !== 'yes') { out.action = 'ask'; out.status = tag + 'public, waiting for your answer'; return out; }
+        if (out.st.shared === info.code) { out.status = tag + 'public, shared'; return out; }
+        out.st.shared = info.code; out.action = 'share'; out.status = tag + 'public, shared';
+        return out;
+    }
+    // Posts go out one at a time, 5 s apart, and a busy Discord (429) is retried once.
+    const gameQueue = [];
+    let gameBusy = false;
+    async function flushGames() {
+        if (gameBusy) return;
+        gameBusy = true;
+        try {
+            while (gameQueue.length) {
+                const payload = gameQueue.shift();
+                let res = await postJson(GAMES_WEBHOOK, payload);
+                if (res.status === 429) { await winWait(Math.min(10000, res.retry || 2000)); res = await postJson(GAMES_WEBHOOK, payload); }
+                await winWait(5000);
+            }
+        } finally { gameBusy = false; }
+    }
+    function shareGame(info) {
+        if (!webhookReady(GAMES_WEBHOOK)) return false;
+        const payload = buildGamePayload(info, getShareName());
+        if (!payload) return false;
+        let last = null;
+        try { last = JSON.parse(localStorage.getItem(GAME_LAST_KEY)); } catch (e) {}
+        if (last && last.code === info.code && Date.now() - last.t < 1800000) return false;   // the same game again within 30 min
+        try { localStorage.setItem(GAME_LAST_KEY, JSON.stringify({ code: info.code, t: Date.now() })); } catch (e) {}
+        if (gameQueue.length >= 3) return false;
+        gameQueue.push(payload);
+        flushGames();
+        return true;
+    }
+    let gameState = { code: '', since: 0, shared: '' };
+    let gameStatusText = 'Not in a game';
+    function setGameStatus(text) {
+        gameStatusText = text;
+        const el = document.getElementById('chw-game-status');
+        if (el) el.textContent = text;
+    }
+    function tickGameShare() {
+        let info;
+        try { info = readGameInfo(); } catch (e) { return; }
+        const r = gameShareStep(gameState, info, Date.now(), getGamesChoice(), webhookReady(GAMES_WEBHOOK));
+        gameState = r.st;
+        setGameStatus(r.status);
+        if (r.action === 'ask') askShareConsent();
+        else if (r.action === 'share') shareGame(info);
+    }
+    setInterval(tickGameShare, 1000);
     // ===== END FEEDBACK + POP-UP HELPERS =====
 
     // Find egg icon from page
@@ -603,11 +1552,22 @@
         /* Pop-up layout: dimmed backdrop and the drop-down animation (these live outside the menu) */
         #chw-backdrop { position:fixed; inset:0; z-index:2147483645; background:rgba(7,39,52,0.5); backdrop-filter:blur(2px); opacity:0; pointer-events:none; transition:opacity .22s ease; }
         #chw-backdrop.on { opacity:1; pointer-events:auto; }
+        /* Weapon recolor + particles */
+        #chw-menu .mh-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin:0 0 6px; }
+        #chw-menu .mh-cell { display:flex; flex-direction:column; align-items:center; gap:4px; padding:7px 4px; border-radius:12px; background:var(--card); border:1px solid var(--card-edge); }
+        #chw-menu .mh-cell input[type=color], #chw-menu input[type=color].mh-color { width:36px; height:26px; padding:0; border:1px solid var(--input-edge); border-radius:8px; background:var(--input); cursor:pointer; }
+        #chw-menu .mh-code { font:700 10px Consolas,monospace; color:var(--sub); }
+        #chw-menu .mh-thumb { max-width:110px; max-height:70px; border-radius:10px; border:1px solid var(--card-edge); background:var(--input); }
+        #chw-menu canvas.mh-pv { display:block; width:100%; height:auto; aspect-ratio:300 / 170; margin:0 0 6px; border-radius:14px; border:1px solid var(--card-edge); background:repeating-conic-gradient(#8a8f98 0% 25%, #a4a9b1 0% 50%) 50% / 16px 16px; cursor:grab; touch-action:none; }
+        #chw-menu .mh-pv-img { display:block; width:100%; height:auto; max-height:230px; object-fit:contain; margin:0 0 6px; border-radius:14px; border:1px solid var(--card-edge); background:repeating-conic-gradient(#6f747d 0% 25%, #868b94 0% 50%) 50% / 16px 16px; }
+        #chw-menu .mh-status { min-height:14px; padding:2px 6px; font-size:11px; font-weight:800; color:var(--ink); }
         @keyframes chw-card-in { from { opacity:0; transform:translateX(-50%) translateY(10px); } to { opacity:1; transform:translateX(-50%) translateY(0); } }
         .chw-consent { position:fixed; left:50%; bottom:24px; z-index:2147483647; width:340px; box-sizing:border-box; padding:14px 16px; border-radius:16px; background:linear-gradient(#1192bc,#5bb2d2 55%,#8dd3ea); border:3px solid #0C576F; box-shadow:0 14px 36px rgba(0,0,0,0.5); color:#0C576F; font:700 12px 'Nunito','Segoe UI',sans-serif; animation:chw-card-in .25s ease both; }
         .chw-consent h4 { margin:0 0 6px; font:400 15px 'Sigmar One','Nunito',sans-serif; text-transform:uppercase; color:#fff; text-shadow:rgba(11,147,189,0.9) 2px 2px 0; }
         .chw-consent p { margin:0 0 8px; line-height:1.4; }
         .chw-consent input { width:100%; box-sizing:border-box; margin:0 0 10px; padding:7px 10px; border-radius:10px; border:1px solid rgba(14,118,151,0.35); background:#fff; color:#0C576F; font:700 12px 'Nunito','Segoe UI',sans-serif; outline:none; }
+        .chw-consent label { display:flex; align-items:center; gap:8px; margin:0 0 6px; cursor:pointer; font-weight:800; }
+        .chw-consent input[type=checkbox] { width:16px; height:16px; margin:0; padding:0; accent-color:#ff981f; }
         .chw-consent .row { display:flex; gap:8px; justify-content:flex-end; }
         .chw-consent button { padding:6px 14px; border-radius:12px; border:3px solid #0C576F; background:#0b93bd; color:#fff; font:800 11px 'Nunito','Segoe UI',sans-serif; text-transform:uppercase; cursor:pointer; text-shadow:0 2px 0 rgba(0,0,0,0.25); box-shadow:inset 0 2px 0 rgba(255,255,255,0.3), 0 3px 0 rgba(0,0,0,0.18); }
         .chw-consent button.yes { background:#13ba65; border-color:#046306; }
@@ -769,19 +1729,51 @@
         secTheme.appendChild(layoutRow);
 
         const secShare = document.createElement('div');
-        const shareRow = document.createElement('div');
-        shareRow.className = 'mh-row';
-        shareRow.style.cursor = 'pointer';
-        const shareLabel = document.createElement('span');
-        shareLabel.className = 'mh-row-label';
-        shareLabel.textContent = 'Share my skin wins';
-        const shareCheck = document.createElement('div');
-        shareCheck.id = 'chw-share-check';
-        shareCheck.className = 'mh-check' + (getShareChoice() === 'yes' ? ' on' : '');
-        shareRow.appendChild(shareLabel);
-        shareRow.appendChild(shareCheck);
-        shareRow.onclick = () => { setShareChoice(getShareChoice() === 'yes' ? 'no' : 'yes'); refreshShareUi(); };
-        secShare.appendChild(shareRow);
+        const switchRow = (label, id, getChoice, setChoice) => {
+            const row = document.createElement('div');
+            row.className = 'mh-row';
+            row.style.cursor = 'pointer';
+            const lab = document.createElement('span');
+            lab.className = 'mh-row-label';
+            lab.textContent = label;
+            const chk = document.createElement('div');
+            chk.id = id;
+            chk.className = 'mh-check' + (getChoice() === 'yes' ? ' on' : '');
+            row.appendChild(lab);
+            row.appendChild(chk);
+            row.onclick = () => { setChoice(getChoice() === 'yes' ? 'no' : 'yes'); refreshShareUi(); };
+            return row;
+        };
+        if (webhookReady(WINS_WEBHOOK)) secShare.appendChild(switchRow('Share my skin wins', 'chw-share-check', getShareChoice, setShareChoice));
+        if (webhookReady(GAMES_WEBHOOK)) {
+            secShare.appendChild(switchRow('Share public game codes', 'chw-share-games-check', getGamesChoice, setGamesChoice));
+            const gameRow = document.createElement('div');
+            gameRow.className = 'mh-row';
+            const gameLab = document.createElement('span');
+            gameLab.className = 'mh-row-label';
+            gameLab.textContent = 'This game';
+            const gameVal = document.createElement('span');
+            gameVal.id = 'chw-game-status';
+            gameVal.className = 'mh-row-sub';
+            gameVal.style.cssText = 'max-width:190px;text-align:right;white-space:normal;';
+            gameVal.textContent = gameStatusText;
+            gameRow.appendChild(gameLab);
+            gameRow.appendChild(gameVal);
+            secShare.appendChild(gameRow);
+            const detailRow = document.createElement('div');
+            detailRow.className = 'mh-row';
+            const detailLab = document.createElement('span');
+            detailLab.className = 'mh-row-label';
+            detailLab.textContent = 'Game details';
+            const detailBtn = document.createElement('button');
+            detailBtn.className = 'mh-btn';
+            detailBtn.textContent = 'Copy';
+            detailBtn.title = 'Copy what the game exposes about this match (no player data)';
+            detailBtn.onclick = (e) => { e.stopPropagation(); copyGameDetails(); };
+            detailRow.appendChild(detailLab);
+            detailRow.appendChild(detailBtn);
+            secShare.appendChild(detailRow);
+        }
         const shareNameRow = document.createElement('div');
         shareNameRow.className = 'mh-row';
         const shareNameLabel = document.createElement('span');
@@ -805,7 +1797,7 @@
         const shareHint = document.createElement('span');
         shareHint.className = 'mh-hint';
         shareHint.style.textTransform = 'none';
-        shareHint.textContent = 'Posts the item name, its tier and this name to our Discord. Nothing else is sent.';
+        shareHint.textContent = 'Posts the item name and tier of a skin you win, or the code, map and mode of a public game you join, plus this name. Private games are never shared. Nothing else is sent.';
         shareNote.appendChild(shareHint);
         secShare.appendChild(shareNote);
 
@@ -814,7 +1806,7 @@
             { title: 'Automation', sub: "Let the script open, crack and close Chick'n Winner for you.", el: secAuto },
             { title: 'Auto Reset', sub: 'Stats clear on their own every 24 hours.', el: secReset },
             { title: 'Appearance', sub: 'Theme and window style.', el: secTheme },
-            ...(webhookReady(WINS_WEBHOOK) ? [{ title: 'Community', sub: 'Post your skin wins to our Discord.', el: secShare }] : []),
+            ...(webhookReady(WINS_WEBHOOK) || webhookReady(GAMES_WEBHOOK) ? [{ title: 'Community', sub: 'Share your skin wins and public games with our Discord.', el: secShare }] : []),
         ]);
         menu.appendChild(paneStats);
 
@@ -1969,6 +2961,174 @@
     }
     applyRoundUi(roundUiOn);
 
+    // ----- Weapon preview (3D) -----
+    // Draws the original weapon model in a small canvas with your chosen colours applied live (no reload needed).
+    // Only flat colours are shown (weapons are painted with vertex or material colours, which is what the recolor changes).
+    const pvClamp = (v) => Math.min(1, Math.max(0, v));
+    const pvToLin = (v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+    const pvToSrgb = (v) => (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
+    // The same grouping of almost-equal colours that the recolor engine uses, so the keys match the colour list
+    const pvKey = (lin) => '#' + lin.map((v) => Math.round(pvClamp(pvToSrgb(v)) * 15) * 17).map((v) => v.toString(16).padStart(2, '0')).join('');
+
+    const m4id = () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const m4mul = (a, b) => {
+        const o = new Array(16);
+        for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let v = 0; for (let k = 0; k < 4; k++) v += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = v; }
+        return o;
+    };
+    const m4trs = (t, q, sc) => {
+        const [x, y, z, w] = q, [sx, sy, sz] = sc;
+        const xx = x * x, yy = y * y, zz = z * z, xy = x * y, xz = x * z, yz = y * z, wx = w * x, wy = w * y, wz = w * z;
+        return [(1 - 2 * (yy + zz)) * sx, 2 * (xy + wz) * sx, 2 * (xz - wy) * sx, 0,
+                2 * (xy - wz) * sy, (1 - 2 * (xx + zz)) * sy, 2 * (yz + wx) * sy, 0,
+                2 * (xz + wy) * sz, 2 * (yz - wx) * sz, (1 - 2 * (xx + yy)) * sz, 0,
+                t[0], t[1], t[2], 1];
+    };
+    const m4translate = (x, y, z) => { const m = m4id(); m[12] = x; m[13] = y; m[14] = z; return m; };
+    const m4scale = (k) => { const m = m4id(); m[0] = m[5] = m[10] = k; return m; };
+    const m4rotY = (a) => { const c = Math.cos(a), s2 = Math.sin(a), m = m4id(); m[0] = c; m[2] = -s2; m[8] = s2; m[10] = c; return m; };
+    const m4rotX = (a) => { const c = Math.cos(a), s2 = Math.sin(a), m = m4id(); m[5] = c; m[6] = s2; m[9] = -s2; m[10] = c; return m; };
+    const m4persp = (fovy, aspect, near, far) => {
+        const f = 1 / Math.tan(fovy / 2), m = new Array(16).fill(0);
+        m[0] = f / aspect; m[5] = f; m[10] = (far + near) / (near - far); m[11] = -1; m[14] = (2 * far * near) / (near - far);
+        return m;
+    };
+
+    // GLB model file -> flat triangles with the model's own colours
+    function glbToMesh(bytes, maxTris) {
+        const limit = maxTris || 80000;
+        if (!bytes || bytes.byteLength < 28) throw new Error('not a model file');
+        const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        if (dv.getUint32(0, true) !== 0x46546c67) throw new Error('not a model file');
+        const jl = dv.getUint32(12, true);
+        const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jl)));
+        const at = 20 + jl;
+        const bin = at + 8 <= bytes.length ? bytes.subarray(at + 8, at + 8 + dv.getUint32(at, true)) : new Uint8Array(0);
+        const bdv = new DataView(bin.buffer, bin.byteOffset, bin.byteLength);
+        if ((json.extensionsRequired || []).some((x) => /draco|meshopt|quantiz/i.test(x))) throw new Error('compressed model');
+        const COMP = { 5120: [1, 'getInt8', 127], 5121: [1, 'getUint8', 255], 5122: [2, 'getInt16', 32767], 5123: [2, 'getUint16', 65535], 5125: [4, 'getUint32', 1], 5126: [4, 'getFloat32', 1] };
+        const NUM = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
+        const read = (id, asColor) => {
+            const a = json.accessors[id], v = json.bufferViews[a.bufferView];
+            if (!v || v.extensions || a.sparse || !COMP[a.componentType]) throw new Error('unsupported model');
+            const [size, getter, max] = COMP[a.componentType], n = NUM[a.type], stride = v.byteStride || size * n;
+            const start = (v.byteOffset || 0) + (a.byteOffset || 0);
+            const out = new Float32Array(a.count * n);
+            for (let i = 0; i < a.count; i++) for (let k = 0; k < n; k++) {
+                const raw = bdv[getter](start + i * stride + k * size, true);
+                out[i * n + k] = asColor && a.componentType !== 5126 ? raw / max : raw;
+            }
+            return { data: out, n, count: a.count };
+        };
+        const pos = [], nrm = [], col = [];
+        let tris = 0;
+        const emit = (prim, m) => {
+            if ((prim.mode !== undefined && prim.mode !== 4) || prim.attributes.POSITION === undefined) return;
+            const P = read(prim.attributes.POSITION);
+            let C = null, base = [1, 1, 1];
+            if (prim.attributes.COLOR_0 !== undefined) C = read(prim.attributes.COLOR_0, true);
+            else if (prim.material !== undefined) {
+                const f = ((json.materials || [])[prim.material] || {}).pbrMetallicRoughness;
+                if (f && f.baseColorFactor) base = f.baseColorFactor.slice(0, 3);
+            }
+            let idx;
+            if (prim.indices !== undefined) idx = read(prim.indices).data;
+            else { idx = new Float32Array(P.count); for (let i = 0; i < P.count; i++) idx[i] = i; }
+            const tp = (i) => { const x = P.data[i * 3], y = P.data[i * 3 + 1], z = P.data[i * 3 + 2]; return [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]]; };
+            for (let t = 0; t + 2 < idx.length; t += 3) {
+                if (++tris > limit) return;
+                const A = tp(idx[t]), B = tp(idx[t + 1]), D = tp(idx[t + 2]);
+                const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = D[0] - A[0], vy = D[1] - A[1], vz = D[2] - A[2];
+                let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+                const len = Math.hypot(nx, ny, nz) || 1; nx /= len; ny /= len; nz /= len;
+                [A, B, D].forEach((pt, k) => {
+                    pos.push(pt[0], pt[1], pt[2]); nrm.push(nx, ny, nz);
+                    const i = idx[t + k];
+                    if (C) col.push(C.data[i * C.n], C.data[i * C.n + 1], C.data[i * C.n + 2]); else col.push(base[0], base[1], base[2]);
+                });
+            }
+        };
+        const walk = (ni, parent, depth) => {
+            const node = (json.nodes || [])[ni];
+            if (!node || depth > 32) return;
+            const local = node.matrix && node.matrix.length === 16 ? node.matrix.slice() : m4trs(node.translation || [0, 0, 0], node.rotation || [0, 0, 0, 1], node.scale || [1, 1, 1]);
+            const world = m4mul(parent, local);
+            if (node.mesh !== undefined && json.meshes && json.meshes[node.mesh]) json.meshes[node.mesh].primitives.forEach((pr) => emit(pr, world));
+            (node.children || []).forEach((c) => walk(c, world, depth + 1));
+        };
+        const scene = (json.scenes || [])[json.scene || 0];
+        if (scene && scene.nodes && scene.nodes.length) scene.nodes.forEach((ni) => walk(ni, m4id(), 0));
+        else (json.meshes || []).forEach((mesh) => mesh.primitives.forEach((pr) => emit(pr, m4id())));
+        if (!pos.length) throw new Error('nothing to draw');
+        const n = pos.length / 3;
+        const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], pos[i * 3 + k]); hi[k] = Math.max(hi[k], pos[i * 3 + k]); }
+        const center = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2);
+        const radius = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 || 1;
+        const palette = [], seen = new Map(), keys = new Uint16Array(n);
+        for (let i = 0; i < n; i++) {
+            const key = pvKey([col[i * 3], col[i * 3 + 1], col[i * 3 + 2]]);
+            let k = seen.get(key);
+            if (k === undefined) { k = palette.length; palette.push(key); seen.set(key, k); }
+            keys[i] = k;
+        }
+        return { n, pos: new Float32Array(pos), nrm: new Float32Array(nrm), col: new Float32Array(col), keys, palette, center, radius };
+    }
+    // The model's colours with a colour map applied ({'#ff0000': '#00ff00'}), the same way the recolor does it
+    function pvColors(mesh, map) {
+        const out = new Float32Array(mesh.col);
+        if (!map) return out;
+        const pal = mesh.palette.map((key) => {
+            const to = map[key];
+            if (typeof to !== 'string' || !/^#[0-9a-f]{6}$/i.test(to)) return null;
+            const v = parseInt(to.slice(1), 16);
+            return [pvToLin((v >> 16) / 255), pvToLin(((v >> 8) & 255) / 255), pvToLin((v & 255) / 255)];
+        });
+        if (!pal.some(Boolean)) return out;
+        for (let i = 0; i < mesh.n; i++) { const c = pal[mesh.keys[i]]; if (c) { out[i * 3] = c[0]; out[i * 3 + 1] = c[1]; out[i * 3 + 2] = c[2]; } }
+        return out;
+    }
+    const PV_VS = 'attribute vec3 aPos;attribute vec3 aNrm;attribute vec3 aCol;uniform mat4 uMvp;uniform mat3 uRot;varying vec3 vCol;varying float vLight;' +
+        'void main(){gl_Position=uMvp*vec4(aPos,1.0);vec3 n=normalize(uRot*aNrm);vLight=0.38+0.62*max(dot(n,normalize(vec3(0.35,0.75,0.55))),0.0);vCol=aCol;}';
+    const PV_FS = 'precision mediump float;varying vec3 vCol;varying float vLight;void main(){gl_FragColor=vec4(pow(vCol*vLight,vec3(1.0/2.2)),1.0);}';
+    // A tiny WebGL viewer. Returns null when the browser cannot do WebGL.
+    function makeGlView(canvas) {
+        let gl = null;
+        try { gl = canvas.getContext('webgl', { antialias: true, alpha: true }) || canvas.getContext('experimental-webgl'); } catch (e) {}
+        if (!gl) return null;
+        let prog;
+        try {
+            const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error('shader'); return o; };
+            prog = gl.createProgram();
+            gl.attachShader(prog, sh(gl.VERTEX_SHADER, PV_VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, PV_FS));
+            gl.linkProgram(prog);
+            if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('link');
+        } catch (e) { return null; }
+        const loc = { pos: gl.getAttribLocation(prog, 'aPos'), nrm: gl.getAttribLocation(prog, 'aNrm'), col: gl.getAttribLocation(prog, 'aCol'), mvp: gl.getUniformLocation(prog, 'uMvp'), rot: gl.getUniformLocation(prog, 'uRot') };
+        const buf = { pos: gl.createBuffer(), nrm: gl.createBuffer(), col: gl.createBuffer() };
+        let mesh = null, yaw = 0.7, pitch = 0.22;
+        const upload = (b, data, usage) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, usage); };
+        return {
+            setMesh(m) { mesh = m; if (!m) return; upload(buf.pos, m.pos, gl.STATIC_DRAW); upload(buf.nrm, m.nrm, gl.STATIC_DRAW); upload(buf.col, m.col, gl.DYNAMIC_DRAW); },
+            setColors(arr) { if (mesh) upload(buf.col, arr, gl.DYNAMIC_DRAW); },
+            rotate(dYaw, dPitch) { yaw += dYaw; pitch = Math.max(-1.3, Math.min(1.3, pitch + dPitch)); },
+            draw() {
+                if (!mesh) return;
+                const w = canvas.width || 300, h = canvas.height || 170;
+                gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.enable(gl.DEPTH_TEST); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+                const rot = m4mul(m4rotX(pitch), m4rotY(yaw));
+                const model = m4mul(m4scale(1 / mesh.radius), m4mul(rot, m4translate(-mesh.center[0], -mesh.center[1], -mesh.center[2])));
+                const mvp = m4mul(m4persp(0.75, w / h, 0.1, 20), m4mul(m4translate(0, 0, -2.6), model));
+                gl.useProgram(prog);
+                gl.uniformMatrix4fv(loc.mvp, false, new Float32Array(mvp));
+                gl.uniformMatrix3fv(loc.rot, false, new Float32Array([rot[0], rot[1], rot[2], rot[4], rot[5], rot[6], rot[8], rot[9], rot[10]]));
+                [[buf.pos, loc.pos], [buf.nrm, loc.nrm], [buf.col, loc.col]].forEach(([b, l]) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 0, 0); });
+                gl.drawArrays(gl.TRIANGLES, 0, mesh.n);
+            },
+        };
+    }
+    // ----- end weapon preview -----
+
     // The Mods tab
     function buildModsPane() {
 
@@ -2258,9 +3418,207 @@
         }));
         uiBody.appendChild(noteRow("Rounds the game's own buttons, dropdowns, settings and stat boxes."));
 
+        // ---------- Weapon Recolor + Particles (the engine runs at the very top of this file) ----------
+        const R = window.chwReskin;
+        const skinSections = [];
+        if (R) {
+            const mkEl = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+            const busy = (box) => { try { return !!(document.activeElement && box.contains && box.contains(document.activeElement)); } catch (e) { return false; } };
+            const shown = (el) => el.offsetParent !== null;            // false while its tab or section is hidden
+            const hexOf = (c) => '#' + [0, 1, 2].map((i) => Math.max(0, Math.min(255, Math.round(Number(c && c[i]) || 0))).toString(16).padStart(2, '0')).join('');
+            const rgbOf = (h) => { const n = parseInt(String(h).slice(1), 16) || 0; return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+            let wantWeapon = false, wantAtlas = false;                 // previews are only built once their section is open
+
+            // ----- Weapon Recolor (with a live 3D preview) -----
+            const recolorBody = mkEl('div');
+            const recolorStatus = mkEl('div', 'mh-status', '');
+            const pvCanvas = mkEl('canvas', 'mh-pv'); pvCanvas.width = 300; pvCanvas.height = 170;
+            const pvMsg = mkEl('div', 'mh-status', '');
+            let selGun = '', pvView = null, pvMesh = null, pvGun = '', pvToken = 0, pvLoop = 0, pvDrag = null, pvOriginal = false;
+            const pvRefresh = () => { if (pvView && pvMesh) pvView.setColors(pvColors(pvMesh, pvOriginal ? null : (R.RC.map || {})[selGun])); };
+            const pvStart = () => {
+                if (pvLoop) return;
+                const tick = () => {
+                    pvLoop = setTimeout(tick, 33);
+                    if (!pvView || !pvMesh || pvCanvas.isConnected === false || !shown(pvCanvas)) return;   // nothing to draw while it is hidden
+                    if (!pvDrag) pvView.rotate(0.012, 0);
+                    pvView.draw();
+                };
+                tick();
+            };
+            const pvLoad = (name) => {
+                if (!name) return;
+                if (pvGun === name && pvMesh) { pvRefresh(); return; }
+                pvGun = name; pvMesh = null;
+                const token = ++pvToken;
+                pvMsg.textContent = 'Loading the model…';
+                R.getOriginal(name).then((bytes) => {
+                    if (token !== pvToken) return;
+                    if (!bytes) { pvMsg.textContent = 'This model has not been saved yet. Open the Inventory in the game once, then pick the weapon again.'; return; }
+                    try { pvMesh = glbToMesh(bytes); } catch (e) { pvMsg.textContent = 'No preview for this model (' + ((e && e.message) || 'unsupported') + ').'; return; }
+                    if (!pvView) pvView = makeGlView(pvCanvas);
+                    if (!pvView) { pvMsg.textContent = 'Your browser cannot draw the 3D preview.'; pvMesh = null; return; }
+                    pvView.setMesh(pvMesh); pvRefresh(); pvMsg.textContent = ''; pvStart();
+                });
+            };
+            pvCanvas.addEventListener('pointerdown', (e) => { pvDrag = { x: e.clientX, y: e.clientY }; try { pvCanvas.setPointerCapture(e.pointerId); } catch (err) {} });
+            pvCanvas.addEventListener('pointermove', (e) => { if (!pvDrag) return; if (pvView) pvView.rotate((e.clientX - pvDrag.x) * 0.012, (e.clientY - pvDrag.y) * 0.012); pvDrag = { x: e.clientX, y: e.clientY }; });
+            ['pointerup', 'pointercancel'].forEach((t) => pvCanvas.addEventListener(t, () => { pvDrag = null; }));
+
+            const renderRecolor = () => {
+                recolorBody.textContent = '';
+                recolorBody.appendChild(checkRow('Enable weapon recolor', () => R.RC.on === true, (v) => { R.RC.on = v; recolorStatus.textContent = ''; }));
+                recolorBody.appendChild(noteRow('Pick colours for a weapon, press Save, then reload the game page (F5). Open the Inventory in the game so weapons get detected.'));
+                const gunNames = R.guns.list.slice().sort();
+                if (!gunNames.length) recolorBody.appendChild(noteRow('No weapons detected yet.'));
+                else {
+                    if (!gunNames.includes(selGun)) selGun = gunNames[0];
+                    const row = mkRow('Weapon');
+                    const sel = mkEl('select', 'mh-select');
+                    gunNames.forEach((g) => { const o = mkEl('option', '', g); o.value = g; sel.appendChild(o); });
+                    sel.value = selGun;
+                    sel.onchange = () => { selGun = sel.value; recolorStatus.textContent = ''; renderRecolor(); };
+                    row.row.appendChild(sel);
+                    recolorBody.appendChild(row.row);
+                    recolorBody.appendChild(pvCanvas);
+                    recolorBody.appendChild(pvMsg);
+                    recolorBody.appendChild(checkRow('Show original colours', () => pvOriginal, (v) => { pvOriginal = v; pvRefresh(); }));
+                    if (shown(recolorBody)) pvLoad(selGun); else wantWeapon = true;
+                    const colors = R.guns.colors.get(selGun) || [];
+                    if (!colors.length) recolorBody.appendChild(noteRow('No colours for this weapon yet. Turn recolor on, reload, and give it a moment.'));
+                    else {
+                        recolorBody.appendChild(noteRow('Original colours of ' + selGun + '. Pick a new colour for any of them:'));
+                        const grid = mkEl('div', 'mh-grid');
+                        colors.forEach((key) => {
+                            const cell = mkEl('div', 'mh-cell');
+                            const inp = mkEl('input'); inp.type = 'color';
+                            inp.value = ((R.RC.map && R.RC.map[selGun]) || {})[key] || key;
+                            inp.oninput = () => { if (!R.RC.map[selGun]) R.RC.map[selGun] = {}; R.RC.map[selGun][key] = inp.value; pvRefresh(); };
+                            cell.appendChild(inp); cell.appendChild(mkEl('span', 'mh-code', key));
+                            grid.appendChild(cell);
+                        });
+                        recolorBody.appendChild(grid);
+                    }
+                }
+                const foot = mkEl('div', 'mh-footer');
+                const save = mkEl('button', 'mh-btn warn', 'Save');
+                const clearB = mkEl('button', 'mh-btn', 'Clear colours');
+                save.onclick = () => { R.RC.v = 2; R.saveRecolor(); recolorStatus.textContent = 'Saved. Reload the game page (F5) to apply.'; };
+                clearB.onclick = () => { R.RC.map = {}; R.saveRecolor(); recolorStatus.textContent = 'Cleared. Reload the game page (F5).'; renderRecolor(); };
+                foot.appendChild(save); foot.appendChild(clearB);
+                recolorBody.appendChild(foot);
+                recolorBody.appendChild(recolorStatus);
+            };
+            renderRecolor();
+            R.guns.listeners.push(() => { if (!busy(recolorBody)) renderRecolor(); });
+
+            // ----- Particles (with a live preview of the particle sheet) -----
+            const particlesBody = mkEl('div');
+            const particlesStatus = mkEl('div', 'mh-status', '');
+            const ptImg = mkEl('img', 'mh-pv-img');
+            const ptMsg = mkEl('div', 'mh-status', '');
+            let ptTimer = 0, ptToken = 0, ptUrl = '';
+            const ptRefresh = () => {
+                if (!shown(particlesBody)) { wantAtlas = true; return; }
+                clearTimeout(ptTimer);
+                ptTimer = setTimeout(async () => {
+                    const token = ++ptToken;
+                    try {
+                        if (typeof window.__humoModify !== 'function') { ptMsg.textContent = 'The particle preview needs the game page to be reloaded once.'; return; }
+                        const raw = await fetch(location.origin + '/img/particles.webp?humoRaw=1');
+                        if (!raw.ok) throw new Error('HTTP ' + raw.status);
+                        const out = await window.__humoModify(raw, Object.assign({}, R.HM, { mode: R.HM.mode === 'image' ? 'image' : 'tint' }));
+                        const blob = await out.blob();
+                        if (token !== ptToken) return;
+                        const url = URL.createObjectURL(blob);
+                        ptImg.src = url;
+                        if (ptUrl) URL.revokeObjectURL(ptUrl);
+                        ptUrl = url; ptMsg.textContent = '';
+                    } catch (e) { if (token === ptToken) ptMsg.textContent = 'Preview not available: ' + ((e && e.message) || e); }
+                }, 150);
+            };
+            const renderParticles = () => {
+                const HM = R.HM;
+                particlesBody.textContent = '';
+                particlesBody.appendChild(checkRow('Enable custom particles', () => HM.on === true, (v) => { HM.on = v; particlesStatus.textContent = ''; }));
+                particlesBody.appendChild(ptImg);
+                particlesBody.appendChild(ptMsg);
+                const modeRow = mkRow('Mode');
+                const modeSel = mkEl('select', 'mh-select');
+                [['tint', 'Recolour all particles'], ['image', 'Use my image']].forEach(([v, l]) => { const o = mkEl('option', '', l); o.value = v; modeSel.appendChild(o); });
+                modeSel.value = HM.mode === 'image' ? 'image' : 'tint';
+                modeSel.onchange = () => { HM.mode = modeSel.value; particlesStatus.textContent = ''; renderParticles(); };
+                modeRow.row.appendChild(modeSel);
+                particlesBody.appendChild(modeRow.row);
+
+                const colorRow = mkRow(HM.mode === 'image' ? 'Tint colour' : 'Particle colour');
+                const colorIn = mkEl('input', 'mh-color'); colorIn.type = 'color'; colorIn.value = hexOf(HM.color);
+                colorIn.oninput = () => { HM.color = rgbOf(colorIn.value); ptRefresh(); };
+                colorRow.row.appendChild(colorIn);
+                particlesBody.appendChild(colorRow.row);
+
+                const gainRow = mkRow('Brightness');
+                const gainBox = mkEl('div'); gainBox.style.cssText = 'display:flex;align-items:center;gap:8px;';
+                const gain = mkEl('input'); gain.type = 'range'; gain.min = '0.5'; gain.max = '2'; gain.step = '0.05'; gain.value = String(HM.gain); gain.style.width = '100px';
+                const gainVal = mkEl('b', 'mh-row-val', Number(HM.gain).toFixed(2));
+                gain.oninput = () => { HM.gain = parseFloat(gain.value); gainVal.textContent = HM.gain.toFixed(2); ptRefresh(); };
+                gainBox.appendChild(gain); gainBox.appendChild(gainVal);
+                gainRow.row.appendChild(gainBox);
+                particlesBody.appendChild(gainRow.row);
+
+                if (HM.mode !== 'image') particlesBody.appendChild(noteRow('Changes the colour of every game particle (smoke, sparks and more).'));
+                else {
+                    const imgRow = mkRow('Image (PNG)');
+                    const file = mkEl('input'); file.type = 'file'; file.accept = 'image/*'; file.style.maxWidth = '150px'; file.style.fontSize = '10px';
+                    file.onchange = () => {
+                        const f = file.files && file.files[0];
+                        if (!f) return;
+                        if (f.size > 2 * 1024 * 1024) { particlesStatus.textContent = 'Image is too big (max 2 MB).'; return; }
+                        const fr = new FileReader();
+                        fr.onload = () => { HM.image = String(fr.result); HM.imageId = (Number(HM.imageId) || 0) + 1; particlesStatus.textContent = ''; renderParticles(); };
+                        fr.onerror = () => { particlesStatus.textContent = 'Could not read that file.'; };
+                        fr.readAsDataURL(f);
+                    };
+                    imgRow.row.appendChild(file);
+                    particlesBody.appendChild(imgRow.row);
+                    if (HM.image) {
+                        const prev = mkRow('Your image');
+                        const img = mkEl('img', 'mh-thumb'); img.src = HM.image;
+                        const rm = mkEl('button', 'mh-btn', 'Remove');
+                        rm.onclick = () => { HM.image = null; HM.imageId = (Number(HM.imageId) || 0) + 1; renderParticles(); };
+                        const box = mkEl('div'); box.style.cssText = 'display:flex;align-items:center;gap:8px;';
+                        box.appendChild(img); box.appendChild(rm);
+                        prev.row.appendChild(box);
+                        particlesBody.appendChild(prev.row);
+                    } else particlesBody.appendChild(noteRow('Pick a PNG image. Parts with transparency stay transparent.'));
+                    particlesBody.appendChild(checkRow('Use only my image', () => HM.imageMode === 'replace', (v) => { HM.imageMode = v ? 'replace' : 'blend'; ptRefresh(); }));
+                    particlesBody.appendChild(noteRow('On: transparent parts of your image stay transparent. Off: your image is drawn over the original particles.'));
+                    particlesBody.appendChild(checkRow('Tint the image with the colour', () => !!HM.tintImage, (v) => { HM.tintImage = v; ptRefresh(); }));
+                }
+                const foot = mkEl('div', 'mh-footer');
+                const save = mkEl('button', 'mh-btn warn', 'Save');
+                save.onclick = () => { particlesStatus.textContent = R.saveParticles() ? 'Saved. Reload the game page (F5) to apply.' : 'Could not save. The image may be too big.'; };
+                foot.appendChild(save);
+                particlesBody.appendChild(foot);
+                particlesBody.appendChild(particlesStatus);
+                ptRefresh();
+            };
+            renderParticles();
+            // the previews are built the first time their section is opened, not while the menu is loading
+            setInterval(() => {
+                if (wantWeapon && shown(recolorBody)) { wantWeapon = false; pvLoad(selGun); }
+                if (wantAtlas && shown(particlesBody)) { wantAtlas = false; ptRefresh(); }
+            }, 500);
+            skinSections.push(
+                { title: 'Weapon Recolor', sub: 'New colours for weapon models, with a live 3D preview. Reload the game after saving.', el: recolorBody },
+                { title: 'Particles', sub: "Recolour the game's smoke and sparks, or use your own image. Live preview below.", el: particlesBody },
+            );
+        }
+
         const split = makeSplitPane([
             { title: 'Sound Mods', sub: 'Swap gun sounds. By default only you hear the change.', el: soundBody },
             { title: 'Game UI', sub: "Visual tweaks for the game's own menus.", el: uiBody },
+            ...skinSections,
         ]);
         split.style.display = 'none';
         return split;
@@ -2660,41 +4018,6 @@
   let liveTickTimer=0;
   function startLiveTick(){clearInterval(liveTickTimer);liveTickTimer=setInterval(()=>{if(ssm2menu&&ssm2menu.classList.contains('open')&&ssm2tab==='live')renderSSM2();},1000);}
 
-  // The home screen button (after Game Mode)
-  function injectHistBtn(){
-    if(!running||document.pointerLockElement)return;
-    if(document.getElementById('ssm2-hist-btn'))return;
-    const grp=document.querySelector('.play-panel-btn-group');if(!grp)return;
-    const btn=document.createElement('button');
-    btn.id='ssm2-hist-btn';btn.type='button';btn.className='ss_button btn_big btn_blue bevel_blue box_relative';
-    btn.style.cssText='width:1.8em;min-width:1.8em;height:1.8em;padding:0;border-radius:50%;display:flex;align-items:center;justify-content:center';
-    btn.innerHTML=`<svg id="ssm2-hist-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="width:0.8em;height:0.8em;display:block;overflow:visible;filter:drop-shadow(0.1em 0.1em 0 rgba(0,0,0,0.3))">
-      <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z"/>
-      <circle cx="12" cy="9" r="2.5"/>
-    </svg>`;
-    // inject rewind keyframe once
-    if (!document.getElementById('ssm2-btn-style')) {
-      const bs = document.createElement('style');
-      bs.id = 'ssm2-btn-style';
-      bs.textContent = `
-        #ssm2-hist-btn { transition:filter 0.15s; }
-        #ssm2-hist-btn:hover { filter:brightness(1.2); }
-        #ssm2-hist-btn:hover #ssm2-hist-ico { animation:ssm2-pin-bounce 0.5s cubic-bezier(.22,.68,0,1.4); }
-        @keyframes ssm2-pin-bounce {
-          0%   { transform:translateY(0) scale(1); }
-          30%  { transform:translateY(-4px) scale(1.15); }
-          60%  { transform:translateY(1px) scale(0.95); }
-          100% { transform:translateY(0) scale(1); }
-        }
-      `;
-      document.head.appendChild(bs);
-    }
-    btn.title='Match History';
-    btn.onclick=e=>{e.preventDefault();e.stopPropagation();sound('ui_toggletab');openHistory2();};
-    const anchor=[...grp.children].find(c=>c.classList.contains('btn_game_mode')&&!c.classList.contains('mod-server-clone'));
-    grp.insertBefore(btn,anchor?anchor.nextSibling:null);
-  }
-
   // ---- Start/stop ----
   let trackTimer2=0,saveTimer2=0,menuTimer2=0;
   function start2(){
@@ -2702,7 +4025,6 @@
     running=true;saved2=readSettings2();
     trackTimer2=setInterval(track,1000);
     saveTimer2=setInterval(save,3000);
-    menuTimer2=setInterval(()=>{if(!document.pointerLockElement){injectHistBtn();}},1000);
     document.addEventListener('keydown',onHotkey2,true);
     window.addEventListener('beforeunload',()=>{flush();save(true);});
     startLiveTick();
