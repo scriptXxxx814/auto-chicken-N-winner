@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Auto Chicken Winner Mod
 // @namespace    http://tampermonkey.net/
-// @version      6.6
-// @description  Auto Chicken Winner Mod - menu with stats, sound mods, weapon recolor and custom particles, plus Match History
+// @version      6.7
+// @description  Auto Chicken Winner Mod - menu with stats, sound mods, weapon recolor and custom particles, plus Match History,shyboxs
 // @match        *://shellshock.io/*
 // @match        *://*.shellshock.io/*
 // @match        *://shellshockers.*/*
@@ -10,7 +10,7 @@
 // @run-at       document-start
 // ==/UserScript==
 
-// ===== SKIN MODS ENGINE: weapon recolor + custom particles =====
+// ===== SKIN MODS ENGINE: weapon recolor + custom particles + custom skybox =====
 // Runs first, before the game starts. It changes how the game loads weapon models and the particle image
 // (visual only, on this computer). The Mods tab below controls it through window.chwReskin.
 (function () {
@@ -645,7 +645,217 @@
     WORKER_PARTS.push(payload + '\n');
   })();
 
-  // One Worker wrapper for all patches (recolor + particles)
+  // ── Custom skybox: swaps the six sky pictures the game loads (page + engine worker) ──
+  const SK_KEY = 'chwSky.v1';
+  const SK_FACES = ['px', 'nx', 'py', 'ny', 'pz', 'nz'];
+  const SK_OPP = { px: 'nx', nx: 'px', py: 'ny', ny: 'py', pz: 'nz', nz: 'pz' };
+  const SK_MAX_CHARS = 3200000;                    // all six pictures together, as text in browser storage
+  const SK_IMG = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+\/=]+$/;
+  const skCleanFaces = (f) => {
+    const out = {};
+    if (f && typeof f === 'object') for (const k of SK_FACES) if (typeof f[k] === 'string' && SK_IMG.test(f[k])) out[k] = f[k];
+    return out;
+  };
+  const skTotal = (f) => SK_FACES.reduce((n, k) => n + (f[k] ? f[k].length : 0), 0);
+  const skName = (n) => String(n == null ? '' : n).replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  const skClean = (o) => {
+    const faces = skCleanFaces(o && o.faces), total = skTotal(faces), fits = total > 0 && total <= SK_MAX_CHARS;
+    return { on: !!o && o.on === true && fits, name: skName(o && o.name), faces: fits ? faces : {} };
+  };
+  const SK = (() => {
+    try { return skClean(JSON.parse(localStorage.getItem(SK_KEY) || '{}')); } catch (e) { return { on: false, name: '', faces: {} }; }
+  })();
+  // Runs in the page and in the game's worker. Only addresses that look like a sky picture are touched.
+  function skInstall(cfg, root) {
+    if (root.__chwSky) return;
+    root.__chwSky = true;
+    const FACE = /[_\/.\-](px|nx|py|ny|pz|nz)\.(?:jpe?g|png|webp|avif)(?:[?#]|$)/i;
+    const SAFE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+\/=]+$/;
+    const NAMES = ['px', 'nx', 'py', 'ny', 'pz', 'nz'];
+    const faceOf = (url) => {
+      const s = String(url || '');
+      if (s.length > 600 || /^(?:data|blob):/i.test(s) || !/skybox/i.test(s) || s.includes('chwraw')) return '';   // chwraw = our own downloads
+      const m = FACE.exec(s);
+      return m ? m[1].toLowerCase() : '';
+    };
+    const pick = (url) => {
+      if (!cfg.on) return '';
+      const f = faceOf(url), d = f && cfg.faces && cfg.faces[f];
+      return typeof d === 'string' && d.startsWith('data:image/') ? d : '';
+    };
+    try {
+      const ch = new BroadcastChannel('chw-skybox');
+      ch.onmessage = (e) => {
+        const d = e.data;
+        if (!d || typeof d !== 'object') return;
+        const faces = {};
+        if (d.faces && typeof d.faces === 'object') for (const k of NAMES) if (typeof d.faces[k] === 'string' && SAFE.test(d.faces[k])) faces[k] = d.faces[k];
+        cfg.faces = faces;
+        cfg.on = d.on === true && Object.keys(faces).length > 0;
+      };
+    } catch (e) {}
+    const toResponse = (data) => {
+      const m = /^data:([^;,]+);base64,(.*)$/.exec(data);
+      const bin = atob(m[2]), u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return new Response(u8, { status: 200, headers: { 'Content-Type': m[1] } });
+    };
+    if (typeof root.fetch === 'function') {
+      const orig = root.fetch;
+      root.fetch = function (input, init) {
+        try {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          const d = pick(url);
+          if (d) return Promise.resolve(toResponse(d));
+        } catch (e) {}
+        return orig.call(this, input, init);
+      };
+    }
+    try {                                            // pictures set on an <img> (the page only)
+      const proto = root.HTMLImageElement && root.HTMLImageElement.prototype;
+      const desc = proto && Object.getOwnPropertyDescriptor(proto, 'src');
+      if (desc && desc.set) Object.defineProperty(proto, 'src', { configurable: true, enumerable: desc.enumerable, get: desc.get, set(v) { let u = v; try { const d = pick(v); if (d) u = d; } catch (e) {} desc.set.call(this, u); } });
+    } catch (e) {}
+    try {                                            // old-style requests
+      const proto = root.XMLHttpRequest && root.XMLHttpRequest.prototype;
+      if (proto && typeof proto.open === 'function') {
+        const open = proto.open;
+        proto.open = function (method, url) { const a = Array.from(arguments); try { const d = pick(url); if (d) a[1] = d; } catch (e) {} return open.apply(this, a); };
+      }
+    } catch (e) {}
+  }
+  (function installSky() {
+    const payload = '(' + skInstall.toString() + ')(' + JSON.stringify(SK) + ',self)';
+    try {
+      (W.eval || eval)(payload);
+    } catch (e) {
+      lgWarn('sky', '[skybox] page patch failed, using direct', e);
+      try { skInstall(SK, W); } catch (e2) { lgWarn('sky', '[skybox]', e2); }
+    }
+    WORKER_PARTS.push(payload + ';\n');
+  })();
+  // Missing faces take their opposite face, then any face you gave (so three pictures are enough)
+  const skFill = (faces) => {
+    const f = skCleanFaces(faces), out = {}, any = SK_FACES.map((k) => f[k]).find(Boolean);
+    for (const k of SK_FACES) { const v = f[k] || f[SK_OPP[k]] || any; if (v) out[k] = v; }
+    return out;
+  };
+  let skChan = null;
+  function skApply(on, name, faces) {
+    const f = skCleanFaces(faces), total = skTotal(f);
+    if (on && !total) return { ok: false, reason: 'empty' };
+    if (total > SK_MAX_CHARS) return { ok: false, reason: 'too-big' };
+    const next = { on: !!on && total > 0, name: skName(name), faces: f };
+    try { localStorage.setItem(SK_KEY, JSON.stringify(next)); } catch (e) { return { ok: false, reason: 'storage-full' }; }
+    SK.on = next.on; SK.name = next.name; SK.faces = next.faces;
+    try { skChan = skChan || new BroadcastChannel('chw-skybox'); skChan.postMessage({ on: next.on, faces: next.faces }); } catch (e) {}
+    return { ok: true };
+  }
+  async function skShrink(file, maxSide) {           // a picture file -> a smaller JPEG as text (longest side 1024)
+    if (!file || typeof file.size !== 'number') throw new Error('Pick a picture file.');
+    if (file.size > 10 * 1024 * 1024) throw new Error('That picture is too big (max 10 MB).');
+    if (file.type && !/^image\//.test(file.type)) throw new Error('That is not a picture.');
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, (maxSide || 1024) / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h); ctx.drawImage(bmp, 0, 0, w, h);
+    try { if (bmp.close) bmp.close(); } catch (e) {}
+    const url = cv.toDataURL('image/jpeg', 0.85);
+    if (!/^data:image\/jpeg;base64,/.test(url)) throw new Error('Could not read that picture.');
+    return url;
+  }
+  // Ready-made skyboxes from InfiniteSmasher's The-MegaMod (github.com/InfiniteSmasher/The-MegaMod). The pictures are
+  // not part of this script: the one you pick is downloaded from that project when you choose it.
+  const SK_BASE = 'https://raw.githubusercontent.com/InfiniteSmasher/The-MegaMod/main/img/skyboxes/';
+  const skSet = (cat, list) => list.map(([id, label]) => [cat + '/' + id, label]);
+  const skNumbered = (cat, prefix, word, n) => Array.from({ length: n }, (_, i) => [cat + '/' + prefix + (i + 1), word + ' ' + (i + 1)]);
+  const SK_PRESETS = [
+    ['Landscapes', skSet('other', [['hotPlanet', 'Hot Planet'], ['cave', 'Cave'], ['rainbowHills', 'Rainbow Hills'], ['sunnyHills', 'Sunny Hills']])],
+    ['All Sky', skSet('allSky', [['blueSky', 'Blue Sky'], ['nightSky', 'Night Sky'], ['coldNight', 'Cold Night'], ['coldSunset', 'Cold Sunset'], ['deepDusk', 'Deep Dusk'], ['eBlueSunset', 'Blue Sunset'], ['eGlorPink', 'Glorious Pink'], ['nMoonBurst', 'Moon Burst'], ['overcast', 'Overcast'], ['spacePlanet', 'Space Planet']])],
+    ['Cartoon Clouds', skSet('cloudyCrown', [['daybreak', 'Daybreak'], ['midday', 'Midday'], ['evening', 'Evening'], ['sunset', 'Sunset'], ['midnight', 'Midnight']])],
+    ['Color Skies', skNumbered('colorSkies', 'Skybox_', 'Color Sky', 8)],
+    ['Space', skNumbered('space', 'skybox', 'Space', 23)],
+    ['Nebula', skSet('nebula', [['dsRed', 'Red'], ['dsRedPlanet', 'Red Planet'], ['dsGreen', 'Green'], ['dsGreenPlanet', 'Green Planet'], ['dsBlue', 'Blue'], ['dsBluePlanet', 'Blue Planet'], ['stars', 'Stars']])],
+    ['Other', [['bjs/tsd', 'TSD'], ['bjs/city', 'City'], ['bjs/space', 'Deep Space'], ['other/tron', 'Tron'], ['other/gus', 'Gus']]],
+  ];
+  const skKnownPreset = (folder) => SK_PRESETS.some(([, list]) => list.some(([f]) => f === folder));
+  async function skGet(url) {                          // one picture: fetch first, an <img> if the page blocks fetch
+    try {
+      const r = await fetch(url);
+      if (r.ok) return await r.blob();
+      throw new Error('HTTP ' + r.status);
+    } catch (e) {
+      if (/^HTTP /.test(e && e.message)) throw e;
+      return new Promise((ok, fail) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          const cv = document.createElement('canvas');
+          cv.width = img.naturalWidth || img.width; cv.height = img.naturalHeight || img.height;
+          cv.getContext('2d').drawImage(img, 0, 0);
+          cv.toBlob((b) => (b ? ok(b) : fail(new Error('could not read the picture'))), 'image/png');
+        };
+        img.onerror = () => fail(new Error('could not download the picture'));
+        img.src = url;
+      });
+    }
+  }
+  // Downloads the six faces of a ready-made skybox and shrinks them; smaller again if they would not fit
+  async function skPreset(folder, progress) {
+    if (!skKnownPreset(folder)) throw new Error('Unknown skybox.');
+    const blobs = {};
+    let done = 0;
+    for (const f of SK_FACES) {
+      if (progress) progress(done, SK_FACES.length);
+      blobs[f] = await skGet(SK_BASE + folder + '/skybox_' + f + '.jpg?chwraw=1');
+      done++;
+    }
+    if (progress) progress(done, SK_FACES.length);
+    for (const side of [1024, 768, 512]) {
+      const faces = {};
+      for (const f of SK_FACES) faces[f] = await skShrink(blobs[f], side);
+      if (skTotal(faces) <= SK_MAX_CHARS) return faces;
+    }
+    throw new Error('This skybox is too big to keep.');
+  }
+  function skSolid(hex) {                              // a one-colour sky
+    if (!/^#[0-9a-f]{6}$/i.test(String(hex))) return {};
+    const cv = document.createElement('canvas');
+    cv.width = 8; cv.height = 8;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = hex; ctx.fillRect(0, 0, 8, 8);
+    const url = cv.toDataURL('image/jpeg', 0.95);
+    return SK_FACES.reduce((o, f) => { o[f] = url; return o; }, {});
+  }
+  // The library of saved skyboxes lives in the browser's database (big pictures do not fit in plain storage)
+  const skDb = (op, key, value) => new Promise((ok, fail) => {
+    if (!self.indexedDB) return fail(new Error('no browser database'));
+    const open = indexedDB.open('chw-skyboxes', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('s');
+    open.onerror = () => fail(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('s', op === 'get' || op === 'getAllKeys' ? 'readonly' : 'readwrite');
+      const store = tx.objectStore('s');
+      const req = op === 'put' ? store.put(value, key) : store[op](key);
+      tx.oncomplete = () => { open.result.close(); ok(req.result); };
+      tx.onabort = () => { open.result.close(); fail(tx.error); };
+    };
+  });
+  const skLibrary = {
+    list: () => skDb('getAllKeys').then((k) => (k || []).map(String).sort((a, b) => a.localeCompare(b))).catch(() => []),
+    get: (name) => skDb('get', skName(name)).then((f) => skCleanFaces(f)).catch(() => ({})),
+    put: (name, faces) => {
+      const n = skName(name), f = skCleanFaces(faces);
+      if (!n || !skTotal(f)) return Promise.resolve(false);
+      return skDb('put', n, f).then(() => true, () => false);
+    },
+    remove: (name) => skDb('delete', skName(name)).then(() => true, () => false),
+  };
+
+  // One Worker wrapper for all patches (recolor + particles + skybox)
   (function installWorkerProxy() {
     if (!WORKER_PARTS.length) return;
     const Orig = W.Worker;
@@ -687,6 +897,7 @@
       guns.listeners.forEach((fn) => { try { fn(); } catch (err) {} });
     };
   } catch (e) {}
+  W.chwSky = { cfg: SK, faces: SK_FACES, apply: skApply, fill: skFill, shrink: skShrink, library: skLibrary, presets: SK_PRESETS, preset: skPreset, solid: skSolid, available: !!self.indexedDB };
   let humoChan = null;
   W.chwReskin = {
     RC, HM, guns,
@@ -727,7 +938,7 @@
     const CLOSE_TEXT      = 'cluck yeah';
     const MAX_LOG         = 100;
     const DEBUG           = true;
-    const CURRENT_VERSION = '6.6';
+    const CURRENT_VERSION = '6.7';
     const RAW_URL = 'https://raw.githubusercontent.com/scriptXxxx814/auto-chicken-N-winner/refs/heads/main/Auto%20Chicken%20Winner%20Mod';
 
     const STORE_KEY  = 'chwStats_v2';
@@ -834,9 +1045,9 @@
     }
 
     // ===== FEEDBACK + POP-UP HELPERS =====
-    // Feedback, skin wins and public game codes go to your Discord through your own relay (a small server on Vercel),
+    // Feedback and skin wins go to your Discord through your own relay (a small server on Vercel),
     // so no Discord webhook URL is stored in this script. The relay turns the "k=" name into the real webhook,
-    // so it needs three keys: feedback, wins and games.
+    // so it needs two keys: feedback and wins.
     const DISCORD_INVITE = 'https://discord.gg/YeGhpHKPr';
     const RELAY_BASE = 'https://chicken-winner.vercel.app';
     const FEEDBACK_WEBHOOK = RELAY_BASE + '/api/relay?k=feedback';
@@ -989,8 +1200,6 @@
     function refreshShareUi() {
         const c = document.getElementById('chw-share-check');
         if (c) c.className = 'mh-check' + (getShareChoice() === 'yes' ? ' on' : '');
-        const g = document.getElementById('chw-share-games-check');
-        if (g) g.className = 'mh-check' + (getGamesChoice() === 'yes' ? ' on' : '');
         const n = document.getElementById('chw-share-name');
         if (n) n.value = getShareName();
     }
@@ -1056,13 +1265,6 @@
         if (pendingWins.length < 3) pendingWins.push({ item, tier });
         askShareConsent();
     }
-    // Which sharing questions still have no answer (only for features that have a webhook)
-    function undecidedFeatures() {
-        const out = [];
-        if (webhookReady(WINS_WEBHOOK) && getShareChoice() === '') out.push('wins');
-        if (webhookReady(GAMES_WEBHOOK) && getGamesChoice() === '') out.push('games');
-        return out;
-    }
     let consentTimer = 0;
     function askShareConsent() {
         if (document.getElementById('chw-consent')) return;
@@ -1070,28 +1272,13 @@
             if (!consentTimer) consentTimer = setTimeout(() => { consentTimer = 0; askShareConsent(); }, 1500);
             return;
         }
-        const todo = undecidedFeatures();
-        if (!todo.length) return;
         const mk = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
         const first = pendingWins[0];
         const card = mk('div', 'chw-consent');
         card.id = 'chw-consent';
-        card.appendChild(mk('h4', '', 'Share with our Discord?'));
-        const parts = [];
-        if (todo.includes('wins')) parts.push('Skin wins: the item name and its tier.');
-        if (todo.includes('games')) parts.push('Public games: the game code, map and mode. Private games are never shared.');
-        card.appendChild(mk('p', '', (first && todo.includes('wins') ? 'You just won ' + first.item + '. ' : '') + parts.join(' ') +
-            ' Plus the name below, if you add one. Nothing else is sent. You can change this any time under Stats > Community.'));
-        const boxes = {};
-        todo.forEach((f) => {
-            const label = mk('label', '');
-            const box = mk('input');
-            box.type = 'checkbox'; box.checked = true;
-            label.appendChild(box);
-            label.appendChild(mk('span', '', f === 'wins' ? 'Share my skin wins' : 'Share public game codes'));
-            boxes[f] = box;
-            card.appendChild(label);
-        });
+        card.appendChild(mk('h4', '', 'Share your skin wins?'));
+        card.appendChild(mk('p', '', (first ? 'You just won ' + first.item + '. ' : '') +
+            'Post your skin wins to our Discord? Only the item name, its tier and the name below are sent. You can change this any time under Stats > Community.'));
         const nameIn = mk('input');
         nameIn.type = 'text'; nameIn.maxLength = 24; nameIn.placeholder = 'Display name (optional)'; nameIn.value = getShareName();
         ['keydown', 'keyup', 'keypress'].forEach(t => nameIn.addEventListener(t, (e) => e.stopPropagation()));
@@ -1099,236 +1286,18 @@
         const row = mk('div', 'row');
         const no = mk('button', '', 'No thanks');
         const yes = mk('button', 'yes', 'Yes, share');
-        no.onclick = () => {
-            todo.forEach((f) => (f === 'wins' ? setShareChoice : setGamesChoice)('no'));
-            pendingWins.length = 0; card.remove(); refreshShareUi();
-        };
+        no.onclick = () => { setShareChoice('no'); pendingWins.length = 0; card.remove(); refreshShareUi(); };
         yes.onclick = () => {
-            setShareName(nameIn.value);
-            todo.forEach((f) => (f === 'wins' ? setShareChoice : setGamesChoice)(boxes[f].checked ? 'yes' : 'no'));
-            card.remove(); refreshShareUi();
-            if (getShareChoice() === 'yes') pendingWins.splice(0).forEach(w => shareWin(w.item, w.tier)); else pendingWins.length = 0;
-            toast('Saved. You can change this under Stats > Community.');
+            setShareName(nameIn.value); setShareChoice('yes'); card.remove(); refreshShareUi();
+            pendingWins.splice(0).forEach(w => shareWin(w.item, w.tier));
+            toast('Sharing is on. You can turn it off under Stats > Community.');
         };
         row.appendChild(no); row.appendChild(yes);
         card.appendChild(row);
         document.body.appendChild(card);
     }
-
-    // ----- Share public game codes to Discord (opt-in, public games only) -----
-    // When you join a game that the game itself says is public, its code, map and mode are posted (plus your optional
-    // display name). Private games are never posted, and neither is anything when the game does not say which it is.
-    const GAMES_WEBHOOK = RELAY_BASE + '/api/relay?k=games';
-    const SHARE_GAMES_KEY = 'chwShareGames';   // 'yes' | 'no' | not set yet
-    const GAME_LAST_KEY = 'chwLastGame';
-    const MODE_LABELS = { ffa: 'Free for All', team: 'Teams', ctf: 'Capture the Spatula', king: 'King of the Coop' };
-    const REGION_LABELS = { singapore: 'Singapore', uswest: 'US West', sydney: 'Sydney', uscentral: 'US Central', useast: 'US East', germany: 'Germany', santiago: 'Chile' };
-    function getGamesChoice() { try { const v = localStorage.getItem(SHARE_GAMES_KEY); return v === 'yes' || v === 'no' ? v : ''; } catch (e) { return ''; } }
-    function setGamesChoice(v) { try { localStorage.setItem(SHARE_GAMES_KEY, v); } catch (e) {} }
-    function gameSafe(v, n) {
-        return String(v || '').replace(/[*_`~|>\[\]()]/g, '').replace(/<@[!&]?\d+>/g, '').replace(/@(everyone|here)/gi, '@\u200b$1').replace(/\s+/g, ' ').trim().slice(0, n);
-    }
-    function buildGamePayload(info, name) {
-        const code = String(info && info.code || '');
-        if (!/^[A-Za-z0-9_-]{3,24}$/.test(code)) return null;      // anything odd is dropped, never posted
-        const map = gameSafe(info.map, 40) || 'Unknown map';
-        const mode = MODE_LABELS[info.mode] || gameSafe(info.mode, 24) || 'Unknown';
-        const region = REGION_LABELS[String(info.server || '').toLowerCase()] || gameSafe(info.server, 20) || 'Unknown';
-        return {
-            username: 'Chicken Winner Games',
-            allowed_mentions: { parse: [] },
-            embeds: [{
-                title: 'Public game · ' + map,
-                color: 0x38bdf8,
-                fields: [
-                    { name: 'Code', value: '`' + code + '`', inline: true },
-                    { name: 'Mode', value: mode, inline: true },
-                    { name: 'Region', value: region, inline: true },
-                    { name: 'Player', value: cleanName(name) || 'Anonymous', inline: true },
-                    { name: 'Join', value: 'https://shellshock.io/#' + code, inline: false },
-                ],
-                footer: { text: 'Auto Chicken Winner v' + CURRENT_VERSION },
-                timestamp: new Date().toISOString(),
-            }],
-        };
-    }
-    // ----- Reading the game directly -----
-    // The stats part of this script stands down when Better HUD is installed, so the game is read here instead.
-    let wsCode = '', wsRegion = '';
-    function noteGameSocket(url) {
-        const u = new URL(String(url), location.href);
-        const m = /\/game\/([^/?#]+)/.exec(u.pathname || '');
-        if (!m) return;
-        wsCode = m[1];
-        const host = u.hostname.toLowerCase();
-        wsRegion = Object.keys(REGION_LABELS).find((r) => host.includes(r)) || '';
-    }
-    (function watchSockets() {      // the game's address is /game/<code>; this only reads it, it never touches the traffic
-        try {
-            const Native = window.WebSocket;
-            if (typeof Native !== 'function' || Native.__chwWatched) return;
-            const Watched = new Proxy(Native, { construct(target, args, nt) { try { noteGameSocket(args[0]); } catch (e) {} return Reflect.construct(target, args, nt); } });
-            try { Native.__chwWatched = true; } catch (e) {}
-            window.WebSocket = Watched;
-        } catch (e) {}
-    })();
-    function vueData() { try { const v = window.vueApp; return (v && (v.$data || v)) || {}; } catch (e) { return {}; } }
-    function inGameNow() {
-        try { const x = window.extern; if (x && typeof x.inGame === 'boolean') return x.inGame; } catch (e) {}
-        try { const g = vueData().game; if (g && typeof g.on === 'boolean') return g.on; } catch (e) {}
-        return typeof isInGame === 'function' ? isInGame() : false;
-    }
-    const tidy = (v) => { const t = String(v || '').replace(/\s+/g, ' ').trim().slice(0, 40); return t && t === t.toUpperCase() && /[A-Z]/.test(t) ? t.toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase()) : t; };
-    const NO_MAP = /^(none|photo|menu|lobby|select|loading)/i;
-    function mapFromVue(d) {
-        try {
-            for (const p of Array.isArray(window.players) ? window.players : []) {
-                const i = p && p.gameData && p.gameData.mapIdx;
-                if (typeof i === 'number' && d.maps && d.maps[i] && d.maps[i].name) return tidy(d.maps[i].name);
-            }
-            const g = d.game || {};
-            for (const v of [g.mapName, d.gameMap, d.mapName, d.map, d.ui && d.ui.game && d.ui.game.map]) if (typeof v === 'string' && v.trim() && !NO_MAP.test(v.trim())) return tidy(v);
-        } catch (e) {}
-        return '';
-    }
-    function modeFromVue(g) { try { return typeof g.gameType === 'number' ? ['ffa', 'team', 'ctf', 'king'][g.gameType] || '' : ''; } catch (e) { return ''; } }
-    function regionFromVue(d) { try { return typeof d.currentRegionId === 'string' ? d.currentRegionId : ''; } catch (e) { return ''; } }
-    // The small Map / Server / Ping box the game shows in a match, as a last resort for the map name
-    let infoCache = { code: '', at: 0, map: '', server: '' };
-    function readInfoPanel(code) {
-        const now = Date.now();
-        if (infoCache.code === code && now - infoCache.at < 5000) return infoCache;
-        infoCache = { code, at: now, map: '', server: '' };
-        try {
-            let best = null;
-            for (const el of document.querySelectorAll('div,section,aside,ul')) {
-                const t = el.innerText;
-                if (!t || t.length > 200 || !/map/i.test(t) || !/server/i.test(t) || !/ping/i.test(t)) continue;
-                if (!best || t.length < best.length) best = t;
-            }
-            if (best) {
-                const lines = best.split(/\n+/).map((x) => x.trim()).filter(Boolean);
-                const val = (label) => { const i = lines.findIndex((l) => l.toLowerCase() === label); return i >= 0 && lines[i + 1] ? lines[i + 1] : ''; };
-                infoCache.map = tidy(val('map')); infoCache.server = val('server').toLowerCase().replace(/\s+/g, '');
-            }
-        } catch (e) {}
-        return infoCache;
-    }
-    // Only an explicit yes/no counts. Anything else is "cannot tell", and that is never shared.
-    function privacyFromVue(d, g) {
-        const bool = (o, k) => (o && typeof o[k] === 'boolean' ? o[k] : null);
-        let v = bool(g, 'isPrivate'); if (v === null) v = bool(d, 'isPrivate'); if (v === null) v = bool(g, 'private');
-        if (v !== null) return !v;
-        v = bool(g, 'isPublic'); if (v === null) v = bool(d, 'isPublic');
-        return v;
-    }
-    function readGameInfo() {
-        const info = { code: '', map: '', mode: '', server: '', live: false, isPublic: null };
-        try {
-            const s = window.ssStatsMod && window.ssStatsMod.status && window.ssStatsMod.status();
-            if (s && s.match) {
-                info.code = String(s.match.code || ''); info.map = String(s.match.map || '');
-                info.mode = String(s.match.mode || ''); info.server = String(s.match.server || ''); info.live = !!s.live;
-            }
-        } catch (e) {}
-        const d = vueData(), g = d.game || {};
-        if (!info.code) info.code = wsCode;
-        if (!info.live) info.live = !!info.code && inGameNow();
-        if (info.live) {
-            if (!info.map) info.map = mapFromVue(d) || readInfoPanel(info.code).map;
-            if (!info.mode) info.mode = modeFromVue(g);
-            if (!info.server) info.server = wsRegion || regionFromVue(d) || readInfoPanel(info.code).server;
-        }
-        info.isPublic = privacyFromVue(d, g);
-        return info;
-    }
-    // For the "Copy" button: what the game exposes about this match (names and simple values only, no player data)
-    function describeGameData() {
-        const d = vueData(), g = d.game || {};
-        const pick = (o) => {
-            const out = {};
-            try {
-                for (const k of Object.keys(o)) {
-                    if (!/priv|public|code|share|link|region|server|map|mode|type|lobby/i.test(k)) continue;
-                    const v = o[k];
-                    if (typeof v === 'boolean' || typeof v === 'number' || (typeof v === 'string' && v.length <= 80)) out[k] = v;
-                }
-            } catch (e) {}
-            return out;
-        };
-        const i = readGameInfo();
-        let gameKeys = [];
-        try { gameKeys = Object.keys(g).slice(0, 80); } catch (e) {}
-        return { detected: { code: i.code, map: i.map, mode: i.mode, server: i.server, live: i.live, isPublic: i.isPublic }, gameKeys, game: pick(g), root: pick(d) };
-    }
-    function copyGameDetails() {
-        const text = JSON.stringify(describeGameData(), null, 1);
-        try {
-            if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(() => toast('Game details copied'), () => window.prompt('Copy this:', text)); return; }
-        } catch (e) {}
-        try { window.prompt('Copy this:', text); } catch (e) {}
-    }
-    // Decides what to do about the current game. Pure: everything it needs is passed in.
-    function gameShareStep(st, info, now, choice, hookOk) {
-        const out = { st: Object.assign({ code: '', since: 0, shared: '' }, st), action: 'none', status: '' };
-        if (!info.live || !info.code) { out.st.code = ''; out.st.since = 0; out.st.shared = ''; out.status = 'Not in a game'; return out; }   // leaving forgets the game; the 30 min guard in shareGame stops quick re-posts
-        if (info.code !== out.st.code) { out.st.code = info.code; out.st.since = now; }
-        const age = now - out.st.since, tag = info.code + (info.map ? ' · ' + info.map : '') + ' · ';
-        if (age < 3000 || (!info.map && age < 8000)) { out.status = tag + 'joining…'; return out; }
-        if (info.isPublic === false) { out.status = tag + 'private game, not shared'; return out; }
-        if (info.isPublic !== true) { out.status = tag + "can't tell if it is private, not shared"; return out; }
-        if (!hookOk) { out.status = tag + 'public, sharing is not set up'; return out; }
-        if (choice === 'no') { out.status = tag + 'public, sharing is off'; return out; }
-        if (choice !== 'yes') { out.action = 'ask'; out.status = tag + 'public, waiting for your answer'; return out; }
-        if (out.st.shared === info.code) { out.status = tag + 'public, shared'; return out; }
-        out.st.shared = info.code; out.action = 'share'; out.status = tag + 'public, shared';
-        return out;
-    }
-    // Posts go out one at a time, 5 s apart, and a busy Discord (429) is retried once.
-    const gameQueue = [];
-    let gameBusy = false;
-    async function flushGames() {
-        if (gameBusy) return;
-        gameBusy = true;
-        try {
-            while (gameQueue.length) {
-                const payload = gameQueue.shift();
-                let res = await postJson(GAMES_WEBHOOK, payload);
-                if (res.status === 429) { await winWait(Math.min(10000, res.retry || 2000)); res = await postJson(GAMES_WEBHOOK, payload); }
-                await winWait(5000);
-            }
-        } finally { gameBusy = false; }
-    }
-    function shareGame(info) {
-        if (!webhookReady(GAMES_WEBHOOK)) return false;
-        const payload = buildGamePayload(info, getShareName());
-        if (!payload) return false;
-        let last = null;
-        try { last = JSON.parse(localStorage.getItem(GAME_LAST_KEY)); } catch (e) {}
-        if (last && last.code === info.code && Date.now() - last.t < 1800000) return false;   // the same game again within 30 min
-        try { localStorage.setItem(GAME_LAST_KEY, JSON.stringify({ code: info.code, t: Date.now() })); } catch (e) {}
-        if (gameQueue.length >= 3) return false;
-        gameQueue.push(payload);
-        flushGames();
-        return true;
-    }
-    let gameState = { code: '', since: 0, shared: '' };
-    let gameStatusText = 'Not in a game';
-    function setGameStatus(text) {
-        gameStatusText = text;
-        const el = document.getElementById('chw-game-status');
-        if (el) el.textContent = text;
-    }
-    function tickGameShare() {
-        let info;
-        try { info = readGameInfo(); } catch (e) { return; }
-        const r = gameShareStep(gameState, info, Date.now(), getGamesChoice(), webhookReady(GAMES_WEBHOOK));
-        gameState = r.st;
-        setGameStatus(r.status);
-        if (r.action === 'ask') askShareConsent();
-        else if (r.action === 'share') shareGame(info);
-    }
-    setInterval(tickGameShare, 1000);
+    // The public game-code sharing was removed. Forget what it saved.
+    try { localStorage.removeItem('chwShareGames'); localStorage.removeItem('chwLastGame'); } catch (e) {}
     // ===== END FEEDBACK + POP-UP HELPERS =====
 
     // Find egg icon from page
@@ -1560,6 +1529,10 @@
         #chw-menu .mh-thumb { max-width:110px; max-height:70px; border-radius:10px; border:1px solid var(--card-edge); background:var(--input); }
         #chw-menu canvas.mh-pv { display:block; width:100%; height:auto; aspect-ratio:300 / 170; margin:0 0 6px; border-radius:14px; border:1px solid var(--card-edge); background:repeating-conic-gradient(#8a8f98 0% 25%, #a4a9b1 0% 50%) 50% / 16px 16px; cursor:grab; touch-action:none; }
         #chw-menu .mh-pv-img { display:block; width:100%; height:auto; max-height:230px; object-fit:contain; margin:0 0 6px; border-radius:14px; border:1px solid var(--card-edge); background:repeating-conic-gradient(#6f747d 0% 25%, #868b94 0% 50%) 50% / 16px 16px; }
+        #chw-menu .mh-sky { display:grid; grid-template-columns:repeat(4,1fr); gap:2px; margin:0 0 8px; }
+        #chw-menu .mh-sky-cell { position:relative; aspect-ratio:1 / 1; display:flex; align-items:center; justify-content:center; overflow:hidden; border-radius:6px; background:var(--card); border:1px solid var(--card-edge); }
+        #chw-menu .mh-sky-cell img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+        #chw-menu .mh-sky-thumb { width:28px; height:28px; object-fit:cover; border-radius:6px; border:1px solid var(--card-edge); }
         #chw-menu .mh-status { min-height:14px; padding:2px 6px; font-size:11px; font-weight:800; color:var(--ink); }
         @keyframes chw-card-in { from { opacity:0; transform:translateX(-50%) translateY(10px); } to { opacity:1; transform:translateX(-50%) translateY(0); } }
         .chw-consent { position:fixed; left:50%; bottom:24px; z-index:2147483647; width:340px; box-sizing:border-box; padding:14px 16px; border-radius:16px; background:linear-gradient(#1192bc,#5bb2d2 55%,#8dd3ea); border:3px solid #0C576F; box-shadow:0 14px 36px rgba(0,0,0,0.5); color:#0C576F; font:700 12px 'Nunito','Segoe UI',sans-serif; animation:chw-card-in .25s ease both; }
@@ -1745,35 +1718,6 @@
             return row;
         };
         if (webhookReady(WINS_WEBHOOK)) secShare.appendChild(switchRow('Share my skin wins', 'chw-share-check', getShareChoice, setShareChoice));
-        if (webhookReady(GAMES_WEBHOOK)) {
-            secShare.appendChild(switchRow('Share public game codes', 'chw-share-games-check', getGamesChoice, setGamesChoice));
-            const gameRow = document.createElement('div');
-            gameRow.className = 'mh-row';
-            const gameLab = document.createElement('span');
-            gameLab.className = 'mh-row-label';
-            gameLab.textContent = 'This game';
-            const gameVal = document.createElement('span');
-            gameVal.id = 'chw-game-status';
-            gameVal.className = 'mh-row-sub';
-            gameVal.style.cssText = 'max-width:190px;text-align:right;white-space:normal;';
-            gameVal.textContent = gameStatusText;
-            gameRow.appendChild(gameLab);
-            gameRow.appendChild(gameVal);
-            secShare.appendChild(gameRow);
-            const detailRow = document.createElement('div');
-            detailRow.className = 'mh-row';
-            const detailLab = document.createElement('span');
-            detailLab.className = 'mh-row-label';
-            detailLab.textContent = 'Game details';
-            const detailBtn = document.createElement('button');
-            detailBtn.className = 'mh-btn';
-            detailBtn.textContent = 'Copy';
-            detailBtn.title = 'Copy what the game exposes about this match (no player data)';
-            detailBtn.onclick = (e) => { e.stopPropagation(); copyGameDetails(); };
-            detailRow.appendChild(detailLab);
-            detailRow.appendChild(detailBtn);
-            secShare.appendChild(detailRow);
-        }
         const shareNameRow = document.createElement('div');
         shareNameRow.className = 'mh-row';
         const shareNameLabel = document.createElement('span');
@@ -1797,7 +1741,7 @@
         const shareHint = document.createElement('span');
         shareHint.className = 'mh-hint';
         shareHint.style.textTransform = 'none';
-        shareHint.textContent = 'Posts the item name and tier of a skin you win, or the code, map and mode of a public game you join, plus this name. Private games are never shared. Nothing else is sent.';
+        shareHint.textContent = 'Posts the item name and tier of a skin you win, plus this name. Nothing else is sent.';
         shareNote.appendChild(shareHint);
         secShare.appendChild(shareNote);
 
@@ -1806,7 +1750,7 @@
             { title: 'Automation', sub: "Let the script open, crack and close Chick'n Winner for you.", el: secAuto },
             { title: 'Auto Reset', sub: 'Stats clear on their own every 24 hours.', el: secReset },
             { title: 'Appearance', sub: 'Theme and window style.', el: secTheme },
-            ...(webhookReady(WINS_WEBHOOK) || webhookReady(GAMES_WEBHOOK) ? [{ title: 'Community', sub: 'Share your skin wins and public games with our Discord.', el: secShare }] : []),
+            ...(webhookReady(WINS_WEBHOOK) ? [{ title: 'Community', sub: 'Post your skin wins to our Discord.', el: secShare }] : []),
         ]);
         menu.appendChild(paneStats);
 
@@ -3419,10 +3363,10 @@
         uiBody.appendChild(noteRow("Rounds the game's own buttons, dropdowns, settings and stat boxes."));
 
         // ---------- Weapon Recolor + Particles (the engine runs at the very top of this file) ----------
+        const mkEl = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
         const R = window.chwReskin;
         const skinSections = [];
         if (R) {
-            const mkEl = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
             const busy = (box) => { try { return !!(document.activeElement && box.contains && box.contains(document.activeElement)); } catch (e) { return false; } };
             const shown = (el) => el.offsetParent !== null;            // false while its tab or section is hidden
             const hexOf = (c) => '#' + [0, 1, 2].map((i) => Math.max(0, Math.min(255, Math.round(Number(c && c[i]) || 0))).toString(16).padStart(2, '0')).join('');
@@ -3613,6 +3557,156 @@
                 { title: 'Weapon Recolor', sub: 'New colours for weapon models, with a live 3D preview. Reload the game after saving.', el: recolorBody },
                 { title: 'Particles', sub: "Recolour the game's smoke and sparks, or use your own image. Live preview below.", el: particlesBody },
             );
+        }
+
+        // ---------- Custom skyboxes ----------
+        const SKY = window.chwSky;
+        if (SKY) {
+            const FACES = [['px', 'Right'], ['nx', 'Left'], ['py', 'Top'], ['ny', 'Bottom'], ['pz', 'Front'], ['nz', 'Back']];
+            const skyBody = mkEl('div');
+            const skyStatus = mkEl('div', 'mh-status', '');
+            const draft = { name: '', faces: {}, fill: true };
+            const pickState = { cat: 0, folder: SKY.presets[0][1][0][0], color: '#1b2a4a' };
+            let libNames = [], busyNow = false;
+            const say = (t) => { skyStatus.textContent = t; };
+            const cleanSkyName = (n) => String(n || '').replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40);
+            const cross = (faces) => {                  // the six pictures laid out like the unfolded sky box
+                const grid = mkEl('div', 'mh-sky');
+                [null, 'py', null, null, 'nx', 'pz', 'px', 'nz', null, 'ny', null, null].forEach((f) => {
+                    const cell = mkEl('div', f ? 'mh-sky-cell' : 'mh-sky-gap');
+                    if (f && faces[f]) { const im = mkEl('img'); im.src = faces[f]; cell.appendChild(im); }
+                    else if (f) cell.appendChild(mkEl('span', 'mh-code', f));
+                    grid.appendChild(cell);
+                });
+                return grid;
+            };
+            const applyNow = (on, name, faces) => {
+                const r = SKY.apply(on, name, faces);
+                say(r.ok ? (on ? 'On. It shows up when the next map loads. If it does not change, reload the page (F5).' : "Off. The game's own sky is back after the next map loads.")
+                    : r.reason === 'too-big' ? 'Those pictures are too big together. Use smaller pictures.'
+                    : r.reason === 'storage-full' ? 'Your browser has no room left. Remove some custom sounds or use smaller pictures.' : 'Pick a skybox first.');
+                return r.ok;
+            };
+            const refreshLib = () => SKY.library.list().then((names) => { libNames = names; renderSky(); });
+            const usePreset = (folder, label) => {
+                if (busyNow) return;
+                busyNow = true;
+                say('Downloading ' + label + '…');
+                SKY.preset(folder, (done, total) => say('Downloading ' + label + ' (' + done + '/' + total + ')…'))
+                    .then((faces) => { if (applyNow(true, label, faces)) renderSky(); })
+                    .catch((e) => say('Could not get that skybox: ' + ((e && e.message) || e)))
+                    .then(() => { busyNow = false; });
+            };
+            const presetName = (folder) => { for (const [, list] of SKY.presets) for (const [f, l] of list) if (f === folder) return l; return folder; };
+            const button = (cls, text, fn) => { const b = mkEl('button', cls, text); b.onclick = fn; return b; };
+            const renderSky = () => {
+                skyBody.textContent = '';
+                skyBody.appendChild(checkRow('Custom skybox', () => SKY.cfg.on === true, (v) => { applyNow(v, SKY.cfg.name, SKY.cfg.faces); }));
+                if (SKY.cfg.name) { const now = mkRow('In use'); now.row.appendChild(mkEl('span', 'mh-row-val', SKY.cfg.name)); skyBody.appendChild(now.row); }
+                if (Object.keys(SKY.cfg.faces || {}).length) skyBody.appendChild(cross(SKY.cfg.faces));
+                skyBody.appendChild(skyStatus);
+
+                // ready-made
+                skyBody.appendChild(noteRow('Ready-made skyboxes from The-MegaMod by InfiniteSmasher. The one you pick is downloaded once.'));
+                const catRow = mkRow('Category');
+                const catSel = mkEl('select', 'mh-select');
+                SKY.presets.forEach(([cat], i) => { const o = mkEl('option', '', cat); o.value = String(i); catSel.appendChild(o); });
+                catSel.value = String(pickState.cat);
+                catSel.onchange = () => { pickState.cat = Number(catSel.value) || 0; pickState.folder = SKY.presets[pickState.cat][1][0][0]; renderSky(); };
+                catRow.row.appendChild(catSel); skyBody.appendChild(catRow.row);
+                const oneRow = mkRow('Skybox');
+                const oneSel = mkEl('select', 'mh-select');
+                SKY.presets[pickState.cat][1].forEach(([folder, label]) => { const o = mkEl('option', '', label); o.value = folder; oneSel.appendChild(o); });
+                oneSel.value = pickState.folder;
+                oneSel.onchange = () => { pickState.folder = oneSel.value; };
+                oneRow.row.appendChild(oneSel); skyBody.appendChild(oneRow.row);
+                const act = mkEl('div', 'mh-footer');
+                act.appendChild(button('mh-btn warn', 'Use', () => usePreset(pickState.folder, presetName(pickState.folder))));
+                act.appendChild(button('mh-btn', 'Random', () => {
+                    const all = SKY.presets.reduce((a, [, list], i) => a.concat(list.map(([f, l]) => [f, l, i])), []);
+                    const [folder, label, i] = all[Math.floor(Math.random() * all.length)];
+                    pickState.cat = i; pickState.folder = folder; renderSky(); usePreset(folder, label);
+                }));
+                skyBody.appendChild(act);
+
+                // one colour
+                const colRow = mkRow('Solid colour');
+                const colBox = mkEl('div'); colBox.style.cssText = 'display:flex;align-items:center;gap:8px;';
+                const col = mkEl('input', 'mh-color'); col.type = 'color'; col.value = pickState.color; col.oninput = () => { pickState.color = col.value; };
+                colBox.appendChild(col);
+                colBox.appendChild(button('mh-btn', 'Use', () => { if (applyNow(true, 'Colour ' + pickState.color, SKY.solid(pickState.color))) renderSky(); }));
+                colRow.row.appendChild(colBox); skyBody.appendChild(colRow.row);
+
+                // my library
+                const libRow = mkRow('My library');
+                const libSel = mkEl('select', 'mh-select');
+                const none = mkEl('option', '', libNames.length ? 'Choose…' : 'Empty'); none.value = ''; libSel.appendChild(none);
+                libNames.forEach((n) => { const o = mkEl('option', '', n); o.value = n; libSel.appendChild(o); });
+                libSel.value = libNames.includes(SKY.cfg.name) ? SKY.cfg.name : '';
+                libSel.onchange = () => {
+                    const n = libSel.value;
+                    if (!n) return;
+                    SKY.library.get(n).then((f) => { if (!Object.keys(f).length) say('Could not open that skybox.'); else if (applyNow(true, n, f)) renderSky(); });
+                };
+                libRow.row.appendChild(libSel); skyBody.appendChild(libRow.row);
+                const libAct = mkEl('div', 'mh-footer');
+                libAct.appendChild(button('mh-btn', 'Keep current', () => {
+                    const n = cleanSkyName(SKY.cfg.name);
+                    if (!n || !Object.keys(SKY.cfg.faces || {}).length) return say('Pick a skybox first.');
+                    SKY.library.put(n, SKY.cfg.faces).then((ok) => { say(ok ? 'Saved "' + n + '" to your library.' : 'Could not save it.'); refreshLib(); });
+                }));
+                libAct.appendChild(button('mh-btn danger', 'Remove', () => {
+                    const n = libSel.value;
+                    if (!n) return say('Choose one in your library first.');
+                    SKY.library.remove(n).then(() => { say('Removed "' + n + '" from your library.'); refreshLib(); });
+                }));
+                skyBody.appendChild(libAct);
+
+                // make your own
+                skyBody.appendChild(noteRow('Make your own: one picture for each side. Three pictures are enough if "Fill missing sides" is on.'));
+                const nameRow = mkRow('Name');
+                const nameIn = mkEl('input', 'mh-search'); nameIn.type = 'text'; nameIn.maxLength = 40; nameIn.placeholder = 'My skybox'; nameIn.style.maxWidth = '160px'; nameIn.value = draft.name;
+                nameIn.oninput = () => { draft.name = nameIn.value; };
+                ['keydown', 'keyup', 'keypress'].forEach((t) => nameIn.addEventListener(t, (e) => e.stopPropagation()));
+                nameRow.row.appendChild(nameIn); skyBody.appendChild(nameRow.row);
+                const filePick = (after) => {
+                    const file = mkEl('input'); file.type = 'file'; file.accept = 'image/*'; file.style.maxWidth = '120px'; file.style.fontSize = '10px';
+                    file.onchange = () => {
+                        const f = file.files && file.files[0];
+                        if (!f) return;
+                        SKY.shrink(f).then((url) => { after(url); say(''); renderSky(); }, (e) => say((e && e.message) || 'Could not read that picture.'));
+                    };
+                    return file;
+                };
+                FACES.forEach(([f, label]) => {
+                    const row = mkRow(label + ' (' + f + ')');
+                    const box = mkEl('div'); box.style.cssText = 'display:flex;align-items:center;gap:6px;';
+                    if (draft.faces[f]) { const im = mkEl('img', 'mh-sky-thumb'); im.src = draft.faces[f]; box.appendChild(im); }
+                    box.appendChild(filePick((url) => { draft.faces[f] = url; }));
+                    row.row.appendChild(box); skyBody.appendChild(row.row);
+                });
+                const all = mkRow('One picture for all');
+                all.row.appendChild(filePick((url) => { FACES.forEach(([f]) => { draft.faces[f] = url; }); }));
+                skyBody.appendChild(all.row);
+                skyBody.appendChild(checkRow('Fill missing sides', () => draft.fill, (v) => { draft.fill = v; renderSky(); }));
+                const ready = () => (draft.fill ? SKY.fill(draft.faces) : Object.assign({}, draft.faces));
+                if (Object.keys(draft.faces).length) skyBody.appendChild(cross(ready()));
+                const save = (andUse) => {
+                    const n = cleanSkyName(draft.name), faces = ready();
+                    if (!n) return say('Give your skybox a name.');
+                    if (!Object.keys(faces).length) return say('Add at least one picture.');
+                    if (andUse && !applyNow(true, n, faces)) return;
+                    SKY.library.put(n, faces).then((ok) => { say(ok ? 'Saved "' + n + '"' + (andUse ? ' and switched to it.' : ' to your library.') : 'Could not save it to the library.'); refreshLib(); });
+                };
+                const own = mkEl('div', 'mh-footer');
+                own.appendChild(button('mh-btn', 'Save', () => save(false)));
+                own.appendChild(button('mh-btn warn', 'Save and use', () => save(true)));
+                own.appendChild(button('mh-btn', 'Clear', () => { draft.faces = {}; draft.name = ''; renderSky(); }));
+                skyBody.appendChild(own);
+            };
+            renderSky();
+            refreshLib();
+            skinSections.push({ title: 'Skyboxes', sub: '62 ready-made skies, a solid colour, or your own pictures.', el: skyBody });
         }
 
         const split = makeSplitPane([
